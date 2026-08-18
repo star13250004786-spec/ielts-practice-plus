@@ -560,6 +560,11 @@
         }
         if (!state.keyboardHandler) {
             state.keyboardHandler = (event) => {
+                // 输入法组合输入期间（如中文输入法按 Enter/空格确认候选词）不响应快捷键，
+                // 避免把“输入确认”误当成“提交”等应用指令。
+                if (event.isComposing || event.keyCode === 229) {
+                    return;
+                }
                 const command = KEY_BINDINGS[event.code];
                 if (!command) {
                     return;
@@ -1364,8 +1369,10 @@
         
         state.session.typedAnswer = answer;
         
-        // 检查拼写是否正确
-        const isCorrect = answer.toLowerCase() === word.word.toLowerCase();
+        // 检查拼写是否正确（规范化空白：折叠连续空格、把全角空格视为普通空格，
+        // 避免中文输入法或多词答案因空格差异被误判）
+        const normalizeForCompare = (value) => String(value || '').toLowerCase().replace(/\s+/g, ' ').trim();
+        const isCorrect = normalizeForCompare(answer) === normalizeForCompare(word.word);
         
         if (isCorrect) {
             // 拼写正确，使用认识质量
