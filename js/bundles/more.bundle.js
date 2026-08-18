@@ -2381,6 +2381,13 @@
         Enter: 'submit',
         NumpadEnter: 'submit',
         KeyF: 'reveal',
+        Digit1: 'recognize-easy',
+        Numpad1: 'recognize-easy',
+        Digit2: 'recognize-good',
+        Numpad2: 'recognize-good',
+        Digit3: 'recognize-hard',
+        Numpad3: 'recognize-hard',
+        Tab: 'skip',
         Escape: 'escape'
     });
 
@@ -2940,7 +2947,9 @@
                 const isFieldActive = ['INPUT', 'TEXTAREA'].includes(activeTag);
                 if (isFieldActive && !(command === 'submit' && state.session.stage === 'spelling')) {
                     if (!(command === 'reveal' && state.session.stage === 'recognition')) {
-                        return;
+                        if (!(command === 'skip' && state.session.stage === 'spelling')) {
+                            return;
+                        }
                     }
                 }
                 if (command === 'submit') {
@@ -2957,6 +2966,26 @@
                 if (command === 'reveal' && state.session.stage === 'recognition') {
                     event.preventDefault();
                     revealMeaning();
+                    return;
+                }
+                if (command === 'recognize-easy' && state.session.stage === 'recognition') {
+                    event.preventDefault();
+                    triggerCardAction('recognize-easy');
+                    return;
+                }
+                if (command === 'recognize-good' && state.session.stage === 'recognition') {
+                    event.preventDefault();
+                    triggerCardAction('recognize-good');
+                    return;
+                }
+                if (command === 'recognize-hard' && state.session.stage === 'recognition') {
+                    event.preventDefault();
+                    triggerCardAction('recognize-hard');
+                    return;
+                }
+                if (command === 'skip' && state.session.stage === 'spelling') {
+                    event.preventDefault();
+                    triggerCardAction('skip-spelling');
                     return;
                 }
                 if (command === 'escape') {
@@ -4089,9 +4118,9 @@
                     ${revealControl}
                     <p class="vocab-card__instruction">评估你对这个单词的熟悉程度</p>
                     <div class="vocab-card__actions vocab-card__actions--inline">
-                        <button class="btn btn-soft" type="button" data-action="recognize-easy">简单</button>
-                        <button class="btn btn-primary" type="button" data-action="recognize-good">一般</button>
-                        <button class="btn btn-outline" type="button" data-action="recognize-hard">困难</button>
+                        <button class="btn btn-soft" type="button" data-action="recognize-easy">简单 (1)</button>
+                        <button class="btn btn-primary" type="button" data-action="recognize-good">一般 (2)</button>
+                        <button class="btn btn-outline" type="button" data-action="recognize-hard">困难 (3)</button>
                     </div>
                 </div>
             `;
@@ -4120,7 +4149,7 @@
                     <div class="vocab-card__input-block">
                         <input type="text" name="answer" autocomplete="off" placeholder="在此输入拼写" value="${escapeHtml(session.typedAnswer)}" autofocus>
                         <div class="vocab-card__input-actions">
-                            <button class="btn btn-ghost" type="button" data-action="skip-spelling">跳过</button>
+                            <button class="btn btn-ghost" type="button" data-action="skip-spelling">跳过 (Tab)</button>
                             <button class="btn btn-primary" type="button" data-action="submit-spelling">提交 (Enter)</button>
                         </div>
                     </div>
