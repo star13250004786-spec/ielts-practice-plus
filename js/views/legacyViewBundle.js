@@ -33,21 +33,7 @@
         return date.toISOString().slice(0, 10);
     }
 
-    function getRecordTimestamp(record) {
-        if (!record || typeof record !== 'object') {
-            return 0;
-        }
-        var candidates = [
-            record.date, record.startTime, record.endTime, record.timestamp, record.createdAt, record.updatedAt,
-            record.completedAt, record.startedAt
-        ];
-        var rd = record.realData || {};
-        var metadata = record.metadata || {};
-        candidates.push(
-            rd.date, rd.startTime, rd.endTime, rd.timestamp, rd.createdAt, rd.completedAt,
-            metadata.startedAt, metadata.completedAt, metadata.createdAt
-        );
-
+    function resolveLatestTimestamp(candidates) {
         var maxTs = 0;
         for (var i = 0; i < candidates.length; i += 1) {
             var candidate = candidates[i];
@@ -64,6 +50,34 @@
             }
         }
         return maxTs;
+    }
+
+    function getRecordTimestamp(record) {
+        if (!record || typeof record !== 'object') {
+            return 0;
+        }
+        var rd = record.realData || {};
+        var metadata = record.metadata || {};
+        // 优先取“练习发生时间”（date/startTime/endTime/completedAt/startedAt）。
+        // createdAt/updatedAt 等存储元数据可能在数据迁移、导入或重写时被更新为近期时间，
+        // 若与练习时间混在一起取最大值，会把多天练习错误合并到同一天（见练习热力图）。
+        var practiceCandidates = [
+            record.date, record.startTime, record.endTime, record.completedAt, record.startedAt,
+            metadata.date,
+            rd.date, rd.startTime, rd.endTime, rd.completedAt,
+            metadata.startedAt, metadata.completedAt
+        ];
+        var practiceTs = resolveLatestTimestamp(practiceCandidates);
+        if (practiceTs > 0) {
+            return practiceTs;
+        }
+        // 无练习时间字段时，退回存储元数据兜底
+        var fallbackCandidates = [
+            record.timestamp, record.createdAt, record.updatedAt,
+            rd.timestamp, rd.createdAt,
+            metadata.createdAt
+        ];
+        return resolveLatestTimestamp(fallbackCandidates);
     }
 
     function normalizePathValue(path) {
