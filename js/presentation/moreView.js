@@ -66,6 +66,7 @@
 
         var clockTrigger = moreView.querySelector('[data-action="open-clock"]');
         var vocabTrigger = moreView.querySelector('[data-action="open-vocab"]');
+        var notesTrigger = moreView.querySelector('[data-action="open-notes"]');
         var memorizeTrigger = moreView.querySelector('[data-action="open-reading-memorize"]');
         var closeTrigger = overlay.querySelector('[data-action="close-clock"]');
         var overlayInner = overlay.querySelector('[data-clock-role="overlay-inner"]');
@@ -143,7 +144,27 @@
             memorizeTrigger.addEventListener('click', handleReadingMemorizeEntry);
         }
 
+        if (notesTrigger) {
+            notesTrigger.addEventListener('click', handleNotesEntry);
+        }
+
         moreViewInteractionsConfigured = true;
+    }
+
+    function handleNotesEntry(event) {
+        if (event && typeof event.preventDefault === 'function') {
+            event.preventDefault();
+        }
+        if (event && typeof event.stopPropagation === 'function') {
+            event.stopPropagation();
+        }
+        if (global.NotesView && typeof global.NotesView.open === 'function') {
+            global.NotesView.open();
+            return;
+        }
+        if (typeof global.showMessage === 'function') {
+            global.showMessage('笔记中心模块未就绪，请稍后重试。', 'warning');
+        }
     }
 
     function handleReadingMemorizeEntry(event) {

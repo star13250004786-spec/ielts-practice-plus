@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "IeltsAiReviewV1",
+  "generatedAt": "2026-01-01T00:00:00.000Z",
+  "model": "example-model",
+  "summary": "示例：段落标题题容易把细节当主旨，建议先概括段落功能再对照 headings。",
+  "suggestions": [
+    {
+      "id": "sug_example_1",
+      "action": "annotate",
+      "noteId": "note_替换为真实笔记ID",
+      "analysis": "这条笔记抓到了定位句，下次可以再补一句排除理由。"
+    },
+    {
+      "id": "sug_example_2",
+      "action": "tag",
+      "noteId": "note_替换为真实笔记ID",
+      "tags": ["主旨题", "同义替换"]
+    }
+  ]
+}

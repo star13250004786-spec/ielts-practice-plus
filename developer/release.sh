@@ -196,6 +196,10 @@ reject_entry_pattern '(^|/)~\$[^/]*$'
 reject_entry_pattern '^ListeningPractice/.*\.(MOV|mov|MP4|mp4)$'
 reject_entry_pattern '^assets/scripts/.*\.py$'
 reject_entry_pattern '^js/(app|core|data|runtime|services|utils|components|presentation|views)/'
+# 个人笔记与 AI 结果不随发布包分发
+reject_entry_pattern '^notes/annotations\.json$'
+reject_entry_pattern '^notes/ai-context\.md$'
+reject_entry_pattern '^notes/ai-review\.json$'
 
 rm -f "${ZIP_LIST}"
 

@@ -1625,6 +1625,542 @@
             background-color: #475569;
             color: #f8fafc;
         }
+
+        /* ===== Notes & annotations ===== */
+        .notes-toggle-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            position: relative;
+        }
+
+        .notes-toggle-icon {
+            font-size: 1rem;
+            line-height: 1;
+        }
+
+        .notes-count-badge {
+            min-width: 18px;
+            height: 18px;
+            padding: 0 5px;
+            border-radius: 999px;
+            background: rgba(37, 99, 235, 0.12);
+            color: #1d4ed8;
+            font-size: 11px;
+            line-height: 18px;
+            text-align: center;
+            font-weight: 700;
+        }
+
+        body.dark-mode .notes-count-badge {
+            background: rgba(96, 165, 250, 0.2);
+            color: #bfdbfe;
+        }
+
+        #notes-panel.notes-drawer {
+            position: fixed;
+            top: 0;
+            right: 0;
+            left: auto;
+            bottom: 0;
+            transform: none;
+            width: min(430px, 96vw);
+            height: 100vh;
+            max-height: 100vh;
+            border-radius: 0;
+            border: none;
+            border-left: 1px solid var(--line);
+            box-shadow: -18px 0 40px rgba(15, 23, 42, 0.22);
+            z-index: 1105;
+            display: none;
+            flex-direction: column;
+            background: var(--panel);
+            color: var(--text);
+        }
+
+        #notes-panel.notes-drawer[style*="display: flex"] {
+            display: flex;
+        }
+
+        .notes-drawer-header {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 16px 18px 12px;
+            border-bottom: 1px solid var(--line);
+        }
+
+        .notes-drawer-header h3 {
+            margin: 0;
+            font-size: 1.02rem;
+        }
+
+        .notes-drawer-header p {
+            margin: 4px 0 0;
+            font-size: 12px;
+            color: var(--muted, #64748b);
+            line-height: 1.4;
+        }
+
+        .notes-close {
+            border: none;
+            background: transparent;
+            color: var(--muted, #64748b);
+            font-size: 22px;
+            line-height: 1;
+            cursor: pointer;
+            padding: 2px 6px;
+            border-radius: 6px;
+        }
+
+        .notes-close:hover {
+            background: rgba(15, 23, 42, 0.06);
+            color: var(--text);
+        }
+
+        .notes-tabs {
+            display: flex;
+            gap: 6px;
+            padding: 10px 18px 0;
+        }
+
+        .notes-tab {
+            border: 1px solid transparent;
+            border-bottom: none;
+            background: transparent;
+            color: var(--muted, #64748b);
+            padding: 8px 12px;
+            border-radius: 8px 8px 0 0;
+            cursor: pointer;
+            font-size: 13px;
+        }
+
+        .notes-tab.active {
+            background: rgba(37, 99, 235, 0.08);
+            border-color: rgba(37, 99, 235, 0.18);
+            color: #1d4ed8;
+            font-weight: 600;
+        }
+
+        .notes-tab span {
+            opacity: 0.75;
+            margin-left: 2px;
+        }
+
+        .notes-pane {
+            display: none;
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            padding: 12px 18px 24px;
+        }
+
+        .notes-pane.active {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .notes-compose {
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            padding: 10px;
+            background: rgba(37, 99, 235, 0.03);
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .notes-context {
+            font-size: 12px;
+            font-weight: 600;
+            color: #1d4ed8;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .notes-context::before {
+            content: "◎";
+            font-size: 11px;
+        }
+
+        .notes-compose textarea {
+            width: 100%;
+            min-height: 86px;
+            resize: vertical;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            padding: 9px 10px;
+            font: inherit;
+            font-size: 14px;
+            line-height: 1.55;
+            background: #fff;
+            color: var(--text);
+        }
+
+        .notes-compose textarea:focus,
+        #notes-search:focus,
+        #notes-page-input:focus {
+            outline: 2px solid rgba(37, 99, 235, 0.35);
+            outline-offset: 1px;
+        }
+
+        .notes-quote-row {
+            position: relative;
+            border-left: 3px solid rgba(37, 99, 235, 0.45);
+            background: rgba(37, 99, 235, 0.06);
+            border-radius: 0 8px 8px 0;
+            padding: 6px 8px;
+        }
+
+        .notes-quote-label {
+            font-size: 11px;
+            font-weight: 700;
+            color: #1d4ed8;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+        }
+
+        .notes-quote-row blockquote {
+            margin: 4px 0 0;
+            font-size: 12.5px;
+            line-height: 1.5;
+            color: var(--text);
+            max-height: 90px;
+            overflow-y: auto;
+        }
+
+        .notes-quote-clear {
+            position: absolute;
+            top: 3px;
+            right: 4px;
+            border: none;
+            background: transparent;
+            color: var(--muted, #64748b);
+            cursor: pointer;
+            font-size: 14px;
+        }
+
+        .notes-tag-row {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 5px;
+        }
+
+        .notes-tag-label {
+            font-size: 11px;
+            color: var(--muted, #64748b);
+            margin-right: 2px;
+        }
+
+        .notes-tag {
+            border: 1px solid var(--line);
+            background: transparent;
+            color: var(--muted, #64748b);
+            border-radius: 999px;
+            padding: 2px 8px;
+            font-size: 11.5px;
+            cursor: pointer;
+        }
+
+        .notes-tag.active {
+            background: rgba(37, 99, 235, 0.12);
+            border-color: rgba(37, 99, 235, 0.4);
+            color: #1d4ed8;
+            font-weight: 600;
+        }
+
+        .notes-tag-add {
+            border: 1px dashed var(--line);
+            background: transparent;
+            color: var(--muted, #64748b);
+            border-radius: 999px;
+            padding: 2px 8px;
+            font-size: 11.5px;
+            cursor: pointer;
+        }
+
+        .notes-tag-input {
+            width: 92px;
+            border: 1px solid rgba(37, 99, 235, 0.35);
+            border-radius: 999px;
+            padding: 2px 8px;
+            font: inherit;
+            font-size: 11.5px;
+        }
+
+        .notes-actions {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 8px;
+        }
+
+        .notes-hint {
+            margin-right: auto;
+            font-size: 11px;
+            color: var(--muted, #64748b);
+        }
+
+        .notes-btn {
+            border: 1px solid var(--line);
+            background: transparent;
+            color: var(--text);
+            border-radius: 7px;
+            padding: 6px 12px;
+            font-size: 12.5px;
+            cursor: pointer;
+        }
+
+        .notes-btn.primary {
+            background: #2563eb;
+            border-color: #2563eb;
+            color: #fff;
+            font-weight: 600;
+        }
+
+        .notes-btn.primary:hover {
+            background: #1d4ed8;
+        }
+
+        .notes-search-row {
+            margin: 12px 0 8px;
+        }
+
+        #notes-search {
+            width: 100%;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            padding: 7px 10px;
+            font: inherit;
+            font-size: 12.5px;
+            background: transparent;
+            color: var(--text);
+        }
+
+        .notes-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .notes-empty {
+            padding: 24px 8px;
+            text-align: center;
+            font-size: 12.5px;
+            color: var(--muted, #64748b);
+            line-height: 1.6;
+        }
+
+        .note-item {
+            border: 1px solid var(--line);
+            border-radius: 9px;
+            padding: 9px 10px;
+            background: var(--panel);
+        }
+
+        .note-item.has-ai {
+            border-left: 3px solid rgba(16, 185, 129, 0.65);
+        }
+
+        .note-item-head {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin-bottom: 5px;
+        }
+
+        .note-item-q {
+            font-size: 11.5px;
+            font-weight: 700;
+            color: #1d4ed8;
+            background: rgba(37, 99, 235, 0.1);
+            border-radius: 5px;
+            padding: 1px 6px;
+        }
+
+        .note-item-time {
+            font-size: 10.5px;
+            color: var(--muted, #64748b);
+            margin-left: auto;
+        }
+
+        .note-item-actions {
+            display: flex;
+            gap: 2px;
+        }
+
+        .note-item-action {
+            border: none;
+            background: transparent;
+            cursor: pointer;
+            color: var(--muted, #64748b);
+            font-size: 12px;
+            padding: 2px 4px;
+            border-radius: 4px;
+        }
+
+        .note-item-action:hover {
+            background: rgba(15, 23, 42, 0.06);
+            color: var(--text);
+        }
+
+        .note-item-quote {
+            margin: 0 0 6px;
+            padding: 4px 7px;
+            border-left: 2px solid rgba(37, 99, 235, 0.35);
+            font-size: 11.5px;
+            color: var(--muted, #64748b);
+            max-height: 64px;
+            overflow-y: auto;
+        }
+
+        .note-item-content {
+            font-size: 13px;
+            line-height: 1.55;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+
+        .note-item-tags {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            margin-top: 6px;
+        }
+
+        .note-item-tag {
+            font-size: 10.5px;
+            color: #1d4ed8;
+            background: rgba(37, 99, 235, 0.09);
+            border-radius: 999px;
+            padding: 1px 6px;
+        }
+
+        .note-item-ai {
+            margin-top: 6px;
+            padding: 6px 8px;
+            border-radius: 6px;
+            background: rgba(16, 185, 129, 0.08);
+            font-size: 11.5px;
+            line-height: 1.5;
+            white-space: pre-wrap;
+        }
+
+        .note-item-ai strong {
+            display: block;
+            font-size: 10.5px;
+            color: #047857;
+            margin-bottom: 2px;
+        }
+
+        .notes-page-input {
+            width: 100%;
+            min-height: 46vh;
+            resize: vertical;
+            border: 1px solid var(--line);
+            border-radius: 9px;
+            padding: 10px;
+            font: inherit;
+            font-size: 14px;
+            line-height: 1.6;
+            background: transparent;
+            color: var(--text);
+        }
+
+        .notes-group-trigger {
+            position: absolute;
+            top: 8px;
+            right: 10px;
+            width: 26px;
+            height: 26px;
+            border-radius: 999px;
+            border: 1px solid var(--line);
+            background: var(--panel);
+            color: var(--muted, #64748b);
+            font-size: 13px;
+            line-height: 1;
+            cursor: pointer;
+            opacity: 0.55;
+            transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+            z-index: 2;
+        }
+
+        .unified-group {
+            position: relative;
+        }
+
+        .unified-group:hover .notes-group-trigger,
+        .notes-group-trigger:focus-visible {
+            opacity: 1;
+        }
+
+        .notes-group-trigger.has-notes {
+            opacity: 1;
+            color: #1d4ed8;
+            border-color: rgba(37, 99, 235, 0.45);
+            background: rgba(37, 99, 235, 0.09);
+        }
+
+        .q-item.has-note {
+            position: relative;
+        }
+
+        .q-item.has-note::after {
+            content: "";
+            position: absolute;
+            top: 2px;
+            right: 2px;
+            width: 5px;
+            height: 5px;
+            border-radius: 50%;
+            background: #2563eb;
+        }
+
+        body.dark-mode #notes-panel.notes-drawer {
+            background: #0f172a;
+            border-left-color: #334155;
+        }
+
+        body.dark-mode .notes-compose {
+            background: rgba(96, 165, 250, 0.06);
+        }
+
+        body.dark-mode .notes-compose textarea,
+        body.dark-mode #notes-search,
+        body.dark-mode .notes-page-input {
+            background: #1e293b;
+            border-color: #334155;
+            color: #e2e8f0;
+        }
+
+        body.dark-mode .note-item {
+            background: #1e293b;
+            border-color: #334155;
+        }
+
+        body.dark-mode .notes-tab.active {
+            background: rgba(96, 165, 250, 0.14);
+            color: #bfdbfe;
+            border-color: rgba(96, 165, 250, 0.3);
+        }
+
+        body.dark-mode .note-item-ai {
+            background: rgba(16, 185, 129, 0.14);
+        }
+
+        @media (max-width: 720px) {
+            #notes-panel.notes-drawer {
+                width: 100vw;
+            }
+
+            .notes-toggle-text {
+                display: none;
+            }
+        }
+
     </style>
 </head>
 
@@ -1656,6 +2192,11 @@
                 <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
             </svg>
             <!-- Hamburger Settings Menu -->
+            <button class="header-btn notes-toggle-btn" id="notes-toggle-btn" type="button" title="打开笔记（Alt+N）" aria-controls="notes-panel" aria-expanded="false">
+                <span class="notes-toggle-icon" aria-hidden="true">✎</span>
+                <span class="notes-toggle-text">笔记</span>
+                <span class="notes-count-badge" id="notes-count-badge">0</span>
+            </button>
             <button class="header-btn" id="settings-btn" title="Settings" type="button">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                     <line x1="3" y1="12" x2="21" y2="12"></line>
@@ -1689,11 +2230,56 @@
             </div>
         </div>
     </div>
-    <div id="notes-panel">
-        <header>
-            <h3>Notes</h3><button id="close-note" type="button">Close</button>
-        </header><textarea></textarea>
-    </div>
+    <aside id="notes-panel" class="notes-drawer" aria-label="笔记与标注" aria-hidden="true">
+        <header class="notes-drawer-header">
+            <div>
+                <h3>笔记与标注</h3>
+                <p id="notes-subtitle">边做题边记，保存后自动进入笔记中心</p>
+            </div>
+            <button id="close-note" type="button" class="notes-close" aria-label="关闭笔记">×</button>
+        </header>
+        <div class="notes-tabs" role="tablist" aria-label="笔记类型">
+            <button type="button" class="notes-tab active" role="tab" aria-selected="true" data-notes-tab="question">
+                题目笔记 <span id="notes-q-count">0</span>
+            </button>
+            <button type="button" class="notes-tab" role="tab" aria-selected="false" data-notes-tab="page">
+                整篇笔记
+            </button>
+        </div>
+        <div class="notes-pane active" data-notes-pane="question">
+            <form id="notes-form" class="notes-compose" novalidate>
+                <div class="notes-context" id="notes-context">整篇 · 当前题目</div>
+                <textarea id="notes-input" rows="4" placeholder="记下思路、同义替换、定位句或易错点…（⌘/Ctrl + Enter 保存）" aria-label="笔记内容"></textarea>
+                <div class="notes-quote-row" id="notes-quote-row" hidden>
+                    <span class="notes-quote-label">摘录</span>
+                    <button type="button" class="notes-quote-clear" id="notes-quote-clear" aria-label="清除摘录">×</button>
+                    <blockquote id="notes-quote"></blockquote>
+                </div>
+                <div class="notes-tag-row" id="notes-tag-row">
+                    <span class="notes-tag-label">标签</span>
+                    <button type="button" class="notes-tag" data-tag="同义替换">同义替换</button>
+                    <button type="button" class="notes-tag" data-tag="定位">定位</button>
+                    <button type="button" class="notes-tag" data-tag="长难句">长难句</button>
+                    <button type="button" class="notes-tag" data-tag="词汇">词汇</button>
+                    <button type="button" class="notes-tag" data-tag="粗心">粗心</button>
+                    <button type="button" class="notes-tag-add" id="notes-tag-add">+ 自定义</button>
+                </div>
+                <div class="notes-actions">
+                    <span class="notes-hint" id="notes-hint">⌘/Ctrl + Enter 保存</span>
+                    <button type="button" class="notes-btn" id="notes-cancel-edit" hidden>取消编辑</button>
+                    <button type="submit" class="notes-btn primary" id="notes-save">保存笔记</button>
+                </div>
+            </form>
+            <div class="notes-search-row">
+                <input id="notes-search" type="search" placeholder="搜索本篇笔记" aria-label="搜索笔记" />
+            </div>
+            <div id="notes-list" class="notes-list"></div>
+        </div>
+        <div class="notes-pane" data-notes-pane="page" hidden>
+            <textarea id="notes-page-input" class="notes-page-input" placeholder="整篇笔记：文章主题、段落结构、做题策略…"></textarea>
+            <p class="notes-hint">整篇笔记会随练习记录一起保存，也可以在笔记中心继续编辑。</p>
+        </div>
+    </aside>
     <div class="overlay"></div>
 
     <div class="shell">

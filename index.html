@@ -944,6 +944,20 @@
                     探索额外的学习辅助功能，助你高效备考。
                 </p>
                 <div class="more-tools-grid">
+                    <button
+                        class="tool-card"
+                        type="button"
+                        data-action="open-notes"
+                    >
+                        <div class="tool-card-icon">📓</div>
+                        <div class="tool-card-content">
+                            <h3>笔记与 AI 分析</h3>
+                            <p>
+                                做题时随手记、打标签；导出给 AI 读取分析，授权后逐条写回。
+                            </p>
+                        </div>
+                        <div class="tool-card-arrow">进入</div>
+                    </button>
                     <!-- <button class="tool-card tool-card--featured" type="button" id="writing-entry-btn">
                     <div class="tool-card-icon">✍️</div>
                     <div class="tool-card-content">
@@ -1006,6 +1020,9 @@
             </div>
             <section id="vocab-view" class="view" data-view="vocab" hidden>
                 <div class="vocab-view-shell" data-vocab-role="root"></div>
+            </section>
+            <section id="notes-view" class="view" data-view="notes" hidden>
+                <div class="notes-view-shell" data-notes-view-root></div>
             </section>
         </div>
 

@@ -349,7 +349,7 @@ class PracticeHistoryEnhancer {
     /**
       * 显示记录详情
       */
-    async showRecordDetails(recordId) {
+    async showRecordDetails(recordId, options = {}) {
         try {
             // 尝试从不同的数据源获取记录
             const record = await this.fetchRecordById(recordId);
@@ -360,7 +360,7 @@ class PracticeHistoryEnhancer {
             
             // 使用练习记录弹窗组件显示详情
             if (window.practiceRecordModal) {
-                window.practiceRecordModal.show(record);
+                window.practiceRecordModal.show(record, options || {});
             } else {
                 throw new Error('PracticeRecordModal 组件未加载');
             }

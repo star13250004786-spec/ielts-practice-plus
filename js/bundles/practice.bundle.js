@@ -1325,6 +1325,2289 @@
 })();
 
 
+/* ===== js/core/annotationStore.js ===== */
+/**
+ * 笔记与标注数据层（AnnotationStore）
+ *
+ * 设计目标：
+ * 1. 练习页与主页面共享同一份本地笔记数据（localStorage，同源窗口共享）；
+ * 2. 笔记既能挂在具体题目上，也能挂在整篇/文本摘录上；
+ * 3. 为「AI 读笔记 → 分析 → 写回」提供纯文件协议，不依赖任何 API Key：
+ *    - 应用导出 notes/annotations.json + notes/ai-context.md
+ *    - AI 读取上述文件后写入 notes/ai-review.json
+ *    - 用户在笔记中心逐条审核后，才会写回本地笔记与磁盘
+ *
+ * 该文件不依赖其他模块，可同时被主页面 bundle 与练习页 bundle 引用。
+ */
+(function initAnnotationStore(global) {
+    'use strict';
+
+    if (global.AnnotationStore) {
+        return;
+    }
+
+    const SCHEMA_VERSION = 'IeltsAnnotationsV1';
+    const AI_REVIEW_SCHEMA_VERSION = 'IeltsAiReviewV1';
+    const STORAGE_KEY = 'ielts_annotations_v1';
+    const MAX_NOTE_LENGTH = 20000;
+    const MAX_QUOTE_LENGTH = 2000;
+    const MAX_TAG_LENGTH = 24;
+    const MAX_TAGS = 12;
+    const MAX_AI_SUGGESTIONS = 200;
+    const DIR_DB_NAME = 'ielts_notes_fs';
+    const DIR_DB_STORE = 'handles';
+    const DIR_HANDLE_KEY = 'notesDirectory';
+
+    function nowIso() {
+        return new Date().toISOString();
+    }
+
+    function safeJsonParse(raw, fallback) {
+        if (!raw) {
+            return fallback;
+        }
+        try {
+            return JSON.parse(raw);
+        } catch (_) {
+            return fallback;
+        }
+    }
+
+    function clone(value) {
+        if (value == null) {
+            return value;
+        }
+        try {
+            return JSON.parse(JSON.stringify(value));
+        } catch (_) {
+            return Array.isArray(value) ? value.slice() : Object.assign({}, value);
+        }
+    }
+
+    function asString(value, maxLength) {
+        if (value == null) {
+            return '';
+        }
+        let text = String(value).replace(/\r\n?/g, '\n').trim();
+        if (maxLength && text.length > maxLength) {
+            text = text.slice(0, maxLength);
+        }
+        return text;
+    }
+
+    function normalizeTags(value) {
+        const source = Array.isArray(value) ? value : (typeof value === 'string' ? value.split(/[,，;；\s]+/) : []);
+        const seen = new Set();
+        const tags = [];
+        source.forEach((item) => {
+            const tag = asString(item, MAX_TAG_LENGTH).replace(/^#+/, '');
+            if (!tag) {
+                return;
+            }
+            const key = tag.toLowerCase();
+            if (seen.has(key)) {
+                return;
+            }
+            seen.add(key);
+            if (tags.length < MAX_TAGS) {
+                tags.push(tag);
+            }
+        });
+        return tags;
+    }
+
+    function normalizeQuestionNumber(value) {
+        const num = Number(value);
+        if (!Number.isFinite(num)) {
+            return null;
+        }
+        const rounded = Math.floor(num);
+        return rounded > 0 ? rounded : null;
+    }
+
+    function normalizeQuestionNumbers(value) {
+        const source = Array.isArray(value) ? value : (value == null ? [] : [value]);
+        const seen = new Set();
+        const list = [];
+        source.forEach((item) => {
+            const num = normalizeQuestionNumber(item);
+            if (num && !seen.has(num)) {
+                seen.add(num);
+                list.push(num);
+            }
+        });
+        list.sort((a, b) => a - b);
+        return list;
+    }
+
+    function generateId(prefix) {
+        const cryptoObj = global.crypto;
+        if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+            return `${prefix}_${cryptoObj.randomUUID()}`;
+        }
+        return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    }
+
+    function createEmptyState() {
+        return {
+            schemaVersion: SCHEMA_VERSION,
+            updatedAt: nowIso(),
+            notes: [],
+            aiInbox: []
+        };
+    }
+
+    function normalizeNote(raw, options) {
+        const source = raw && typeof raw === 'object' ? raw : {};
+        const opts = options || {};
+        const questionNumber = normalizeQuestionNumber(source.questionNumber);
+        let questionNumbers = normalizeQuestionNumbers(source.questionNumbers);
+        if (questionNumber && questionNumbers.indexOf(questionNumber) === -1) {
+            questionNumbers = normalizeQuestionNumbers(questionNumbers.concat([questionNumber]));
+        }
+        if (!questionNumber && questionNumbers.length === 1) {
+            // 仅给出区间时，第一条作为主问题号
+        }
+        const anchorType = ['question', 'selection', 'page', 'general'].indexOf(source.anchorType) >= 0
+            ? source.anchorType
+            : (questionNumber ? 'question' : (source.quote ? 'selection' : 'page'));
+        const now = nowIso();
+        const sourceId = asString(source.id);
+        const note = {
+            id: sourceId || generateId('note'),
+            examId: asString(source.examId),
+            examTitle: asString(source.examTitle, 300),
+            examType: asString(source.examType, 32) || 'reading',
+            recordId: asString(source.recordId) || null,
+            sessionId: asString(source.sessionId) || null,
+            anchorType,
+            questionId: asString(source.questionId) || null,
+            questionNumber,
+            questionNumbers,
+            questionLabel: asString(source.questionLabel, 40) || (questionNumber ? `Q${questionNumber}` : ''),
+            groupTitle: asString(source.groupTitle, 300),
+            quote: asString(source.quote, MAX_QUOTE_LENGTH),
+            content: asString(source.content, MAX_NOTE_LENGTH),
+            tags: normalizeTags(source.tags),
+            createdAt: asString(source.createdAt) || now,
+            updatedAt: asString(source.updatedAt) || now,
+            ai: {
+                analysis: asString(source.ai && source.ai.analysis, MAX_NOTE_LENGTH),
+                tags: normalizeTags(source.ai && source.ai.tags),
+                model: asString(source.ai && source.ai.model, 120),
+                updatedAt: asString(source.ai && source.ai.updatedAt) || null
+            }
+        };
+        return note;
+    }
+
+    function normalizeState(raw) {
+        const source = raw && typeof raw === 'object' ? raw : {};
+        const state = {
+            schemaVersion: SCHEMA_VERSION,
+            updatedAt: asString(source.updatedAt) || nowIso(),
+            notes: [],
+            aiInbox: []
+        };
+        const notes = Array.isArray(source.notes) ? source.notes : [];
+        const seen = new Set();
+        notes.forEach((item) => {
+            const note = normalizeNote(item);
+            if (!note.examId || !note.content) {
+                return;
+            }
+            if (seen.has(note.id)) {
+                return;
+            }
+            seen.add(note.id);
+            state.notes.push(note);
+        });
+        const inbox = Array.isArray(source.aiInbox) ? source.aiInbox : [];
+        inbox.slice(-MAX_AI_SUGGESTIONS).forEach((item) => {
+            if (!item || typeof item !== 'object') {
+                return;
+            }
+            state.aiInbox.push({
+                id: asString(item.id) || generateId('suggestion'),
+                receivedAt: asString(item.receivedAt) || nowIso(),
+                model: asString(item.model, 120),
+                summary: asString(item.summary, 4000),
+                status: item.status === 'accepted' || item.status === 'rejected' ? item.status : 'pending',
+                suggestion: item.suggestion && typeof item.suggestion === 'object' ? clone(item.suggestion) : {}
+            });
+        });
+        return state;
+    }
+
+    function normalizeAiReview(raw) {
+        const source = raw && typeof raw === 'object' ? raw : {};
+        const result = {
+            schemaVersion: AI_REVIEW_SCHEMA_VERSION,
+            generatedAt: asString(source.generatedAt) || nowIso(),
+            model: asString(source.model, 120),
+            summary: asString(source.summary, 4000),
+            suggestions: []
+        };
+        const list = Array.isArray(source.suggestions) ? source.suggestions : [];
+        list.slice(0, MAX_AI_SUGGESTIONS).forEach((item) => {
+            if (!item || typeof item !== 'object') {
+                return;
+            }
+            const action = ['annotate', 'tag', 'create', 'summary'].indexOf(item.action) >= 0
+                ? item.action
+                : 'annotate';
+            result.suggestions.push({
+                id: asString(item.id) || generateId('sug'),
+                action,
+                noteId: asString(item.noteId) || null,
+                examId: asString(item.examId) || null,
+                questionNumber: normalizeQuestionNumber(item.questionNumber),
+                questionNumbers: normalizeQuestionNumbers(item.questionNumbers),
+                quote: asString(item.quote, MAX_QUOTE_LENGTH),
+                content: asString(item.content, MAX_NOTE_LENGTH),
+                analysis: asString(item.analysis, MAX_NOTE_LENGTH),
+                tags: normalizeTags(item.tags)
+            });
+        });
+        return result;
+    }
+
+    function createIndexedDbHelper() {
+        if (!global.indexedDB) {
+            return null;
+        }
+        return {
+            open() {
+                return new Promise((resolve, reject) => {
+                    const request = global.indexedDB.open(DIR_DB_NAME, 1);
+                    request.onupgradeneeded = () => {
+                        const db = request.result;
+                        if (!db.objectStoreNames.contains(DIR_DB_STORE)) {
+                            db.createObjectStore(DIR_DB_STORE);
+                        }
+                    };
+                    request.onsuccess = () => resolve(request.result);
+                    request.onerror = () => reject(request.error);
+                });
+            },
+            async set(key, value) {
+                const db = await this.open();
+                await new Promise((resolve, reject) => {
+                    const tx = db.transaction([DIR_DB_STORE], 'readwrite');
+                    tx.objectStore(DIR_DB_STORE).put(value, key);
+                    tx.oncomplete = () => resolve();
+                    tx.onerror = () => reject(tx.error);
+                });
+                db.close();
+            },
+            async get(key) {
+                const db = await this.open();
+                const value = await new Promise((resolve, reject) => {
+                    const tx = db.transaction([DIR_DB_STORE], 'readonly');
+                    const request = tx.objectStore(DIR_DB_STORE).get(key);
+                    request.onsuccess = () => resolve(request.result || null);
+                    request.onerror = () => reject(request.error);
+                });
+                db.close();
+                return value;
+            },
+            async remove(key) {
+                const db = await this.open();
+                await new Promise((resolve, reject) => {
+                    const tx = db.transaction([DIR_DB_STORE], 'readwrite');
+                    tx.objectStore(DIR_DB_STORE).delete(key);
+                    tx.oncomplete = () => resolve();
+                    tx.onerror = () => reject(tx.error);
+                });
+                db.close();
+            }
+        };
+    }
+
+    class AnnotationStore {
+        constructor(options) {
+            const opts = options || {};
+            this.storageKey = opts.storageKey || STORAGE_KEY;
+            this.storage = opts.storage || null;
+            this.memory = createEmptyState();
+            this.listeners = new Set();
+            this.dirHandle = null;
+            this.idb = createIndexedDbHelper();
+        }
+
+        getLocalStorage() {
+            if (this.storage) {
+                return this.storage;
+            }
+            try {
+                if (global.localStorage && typeof global.localStorage.getItem === 'function') {
+                    return global.localStorage;
+                }
+            } catch (_) {
+                // localStorage 在隐私模式/沙箱下可能抛错
+            }
+            return null;
+        }
+
+        load() {
+            const storage = this.getLocalStorage();
+            if (!storage) {
+                return clone(this.memory);
+            }
+            const raw = storage.getItem(this.storageKey);
+            const parsed = safeJsonParse(raw, null);
+            if (!parsed || typeof parsed !== 'object') {
+                return createEmptyState();
+            }
+            return normalizeState(parsed);
+        }
+
+        save(state) {
+            const normalized = normalizeState(state);
+            normalized.updatedAt = nowIso();
+            this.memory = normalized;
+            const storage = this.getLocalStorage();
+            if (storage) {
+                try {
+                    storage.setItem(this.storageKey, JSON.stringify(normalized));
+                } catch (error) {
+                    console.warn('[AnnotationStore] 写入 localStorage 失败:', error);
+                }
+            }
+            this.notify('change', { state: normalized });
+            return clone(normalized);
+        }
+
+        mutate(mutator) {
+            const state = this.load();
+            const result = mutator(state);
+            this.save(state);
+            return result;
+        }
+
+        subscribe(callback) {
+            if (typeof callback !== 'function') {
+                return function noop() {};
+            }
+            this.listeners.add(callback);
+            return () => this.listeners.delete(callback);
+        }
+
+        notify(type, detail) {
+            const payload = Object.assign({ type: type || 'change', store: this }, detail || {});
+            this.listeners.forEach((listener) => {
+                try {
+                    listener(payload);
+                } catch (error) {
+                    console.warn('[AnnotationStore] 监听器执行失败:', error);
+                }
+            });
+            try {
+                if (global.dispatchEvent && typeof global.CustomEvent === 'function') {
+                    global.dispatchEvent(new global.CustomEvent('ielts-annotations-changed', { detail: payload }));
+                }
+            } catch (_) {
+                // ignore
+            }
+        }
+
+        listNotes(filter) {
+            const query = filter || {};
+            const keyword = asString(query.query).toLowerCase();
+            const tag = asString(query.tag).toLowerCase();
+            const examId = asString(query.examId);
+            const state = this.load();
+            return state.notes
+                .filter((note) => {
+                    if (examId && note.examId !== examId) {
+                        return false;
+                    }
+                    if (tag && note.tags.map((item) => item.toLowerCase()).indexOf(tag) === -1) {
+                        return false;
+                    }
+                    if (keyword) {
+                        const haystack = [
+                            note.content,
+                            note.quote,
+                            note.examTitle,
+                            note.groupTitle,
+                            note.tags.join(' '),
+                            note.ai && note.ai.analysis
+                        ].join(' ').toLowerCase();
+                        if (haystack.indexOf(keyword) === -1) {
+                            return false;
+                        }
+                    }
+                    return true;
+                })
+                .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+        }
+
+        getNotesForExam(examId) {
+            return this.listNotes({ examId: examId });
+        }
+
+        getNote(id) {
+            const target = asString(id);
+            if (!target) {
+                return null;
+            }
+            const state = this.load();
+            const found = state.notes.find((note) => note.id === target);
+            return found ? clone(found) : null;
+        }
+
+        upsertNote(payload) {
+            const source = payload && typeof payload === 'object' ? payload : {};
+            let saved = null;
+            this.mutate((state) => {
+                const existingIndex = source.id
+                    ? state.notes.findIndex((note) => note.id === String(source.id))
+                    : -1;
+                if (existingIndex >= 0) {
+                    const mergedSource = Object.assign({}, state.notes[existingIndex], source, {
+                        id: state.notes[existingIndex].id,
+                        createdAt: state.notes[existingIndex].createdAt,
+                        updatedAt: nowIso(),
+                        ai: Object.assign({}, state.notes[existingIndex].ai || {}, source.ai || {})
+                    });
+                    if (source.tags === undefined) {
+                        mergedSource.tags = state.notes[existingIndex].tags;
+                    }
+                    const merged = normalizeNote(mergedSource);
+                    if (!merged.content) {
+                        throw new Error('笔记内容不能为空');
+                    }
+                    state.notes[existingIndex] = merged;
+                    saved = merged;
+                    return;
+                }
+                const note = normalizeNote(Object.assign({}, source, {
+                    id: source.id ? asString(source.id) : '',
+                    createdAt: nowIso(),
+                    updatedAt: nowIso()
+                }));
+                if (!note.examId) {
+                    throw new Error('缺少题目 ID，无法保存笔记');
+                }
+                if (!note.content) {
+                    throw new Error('笔记内容不能为空');
+                }
+                state.notes.push(note);
+                saved = note;
+            });
+            return saved ? clone(saved) : null;
+        }
+
+        deleteNote(id) {
+            const target = asString(id);
+            if (!target) {
+                return false;
+            }
+            let deleted = false;
+            this.mutate((state) => {
+                const before = state.notes.length;
+                state.notes = state.notes.filter((note) => note.id !== target);
+                state.aiInbox = state.aiInbox.filter((item) => {
+                    const suggestion = item && item.suggestion ? item.suggestion : {};
+                    return suggestion.noteId !== target;
+                });
+                deleted = state.notes.length !== before;
+            });
+            return deleted;
+        }
+
+        clearNotes() {
+            this.mutate((state) => {
+                state.notes = [];
+                state.aiInbox = [];
+            });
+            return true;
+        }
+
+        getStats() {
+            const state = this.load();
+            const examIds = new Set();
+            let analyzed = 0;
+            let questionNotes = 0;
+            state.notes.forEach((note) => {
+                examIds.add(note.examId);
+                if (note.ai && note.ai.analysis) {
+                    analyzed += 1;
+                }
+                if (note.questionNumber) {
+                    questionNotes += 1;
+                }
+            });
+            return {
+                total: state.notes.length,
+                examCount: examIds.size,
+                questionNotes,
+                analyzed,
+                pendingSuggestions: state.aiInbox.filter((item) => item.status === 'pending').length,
+                updatedAt: state.updatedAt
+            };
+        }
+
+        buildAiPrompt() {
+            return [
+                '你是雅思备考助手。请阅读随附的 `annotations.json`（或在聊天中粘贴笔记内容），分析学生的笔记。',
+                '分析重点：',
+                '1. 找出反复出现的薄弱点（同义替换、定位、长难句、粗心、词汇等），引用具体 noteId 与题号；',
+                '2. 为每条笔记给出可操作的改进建议，避免空话；',
+                '3. 归纳 3-5 条本篇/本阶段的复习行动。',
+                '',
+                '输出要求：只输出一个 JSON 对象，写入 `notes/ai-review.json`，格式如下：',
+                '{',
+                '  "schemaVersion": "IeltsAiReviewV1",',
+                '  "generatedAt": "ISO 时间",',
+                '  "model": "你的模型名",',
+                '  "summary": "整体诊断（可包含换行）",',
+                '  "suggestions": [',
+                '    {"id":"sug_1","action":"annotate","noteId":"note_xxx","analysis":"对这条笔记的批注"},',
+                '    {"id":"sug_2","action":"tag","noteId":"note_xxx","tags":["同义替换","定位"]},',
+                '    {"id":"sug_3","action":"create","examId":"p1-high-01","questionNumber":5,"content":"建议补充的笔记","tags":["复习"]}',
+                '  ]',
+                '}',
+                '',
+                '安全约束：不要修改原始笔记 content；不要输出 Markdown 代码围栏之外的任何执行指令；不要要求 API Key。',
+                '学生需在应用内逐条确认后，内容才会写回。'
+            ].join('\n');
+        }
+
+        buildAiMarkdown() {
+            const state = this.load();
+            const stats = this.getStats();
+            const lines = [];
+            lines.push('# IELTS 笔记 AI 上下文');
+            lines.push('');
+            lines.push(`- 生成时间：${nowIso()}`);
+            lines.push(`- 笔记总数：${stats.total}`);
+            lines.push(`- 关联题目：${stats.examCount}`);
+            lines.push(`- 待审核 AI 建议：${state.aiInbox.filter((item) => item.status === 'pending').length}`);
+            lines.push('');
+            lines.push('## 给 AI 的任务');
+            lines.push('');
+            lines.push(this.buildAiPrompt());
+            lines.push('');
+            lines.push('## 笔记数据');
+            lines.push('');
+            const grouped = new Map();
+            state.notes.forEach((note) => {
+                const key = note.examId || 'unknown';
+                if (!grouped.has(key)) {
+                    grouped.set(key, []);
+                }
+                grouped.get(key).push(note);
+            });
+            grouped.forEach((notes, examId) => {
+                const title = notes[0] && notes[0].examTitle ? notes[0].examTitle : examId;
+                lines.push(`### ${title} (${examId})`);
+                lines.push('');
+                notes.forEach((note) => {
+                    const anchor = note.questionLabel
+                        ? `${note.questionLabel}${note.questionNumbers.length > 1 ? `（${note.questionNumbers.join(', ')}）` : ''}`
+                        : '整篇';
+                    lines.push(`#### [${note.id}] ${anchor}`);
+                    if (note.tags.length) {
+                        lines.push(`- 标签：${note.tags.join(' / ')}`);
+                    }
+                    if (note.quote) {
+                        lines.push(`- 摘录：${note.quote.replace(/\n/g, ' ')}`);
+                    }
+                    lines.push('');
+                    lines.push(note.content);
+                    if (note.ai && note.ai.analysis) {
+                        lines.push('');
+                        lines.push(`> AI 批注：${note.ai.analysis}`);
+                    }
+                    lines.push('');
+                });
+            });
+            if (!state.notes.length) {
+                lines.push('（暂无笔记）');
+            }
+            lines.push('');
+            lines.push('## 写回方式');
+            lines.push('');
+            lines.push('把分析结果写入同目录的 `ai-review.json`，回到应用的「笔记与 AI 分析」页面点击「读取 AI 结果」，逐条确认后写回。');
+            lines.push('');
+            return lines.join('\n');
+        }
+
+        exportPayload() {
+            const state = this.load();
+            const stats = this.getStats();
+            return {
+                schemaVersion: SCHEMA_VERSION,
+                exportedAt: nowIso(),
+                app: 'IELTS Atlas',
+                stats,
+                notes: clone(state.notes),
+                aiInbox: clone(state.aiInbox)
+            };
+        }
+
+        importPayload(payload, options) {
+            const source = payload && typeof payload === 'object' ? payload : {};
+            const notes = Array.isArray(source.notes)
+                ? source.notes
+                : (Array.isArray(payload) ? payload : []);
+            const opts = options || {};
+            const result = { added: 0, updated: 0, skipped: 0 };
+            this.mutate((state) => {
+                const index = new Map(state.notes.map((note, i) => [note.id, i]));
+                notes.forEach((rawNote) => {
+                    const note = normalizeNote(rawNote);
+                    if (!note.examId || !note.content) {
+                        result.skipped += 1;
+                        return;
+                    }
+                    if (index.has(note.id)) {
+                        const existing = state.notes[index.get(note.id)];
+                        const shouldOverwrite = opts.prefer === 'imported'
+                            || String(note.updatedAt) > String(existing.updatedAt);
+                        if (!shouldOverwrite) {
+                            result.skipped += 1;
+                            return;
+                        }
+                        state.notes[index.get(note.id)] = note;
+                        result.updated += 1;
+                    } else {
+                        index.set(note.id, state.notes.length);
+                        state.notes.push(note);
+                        result.added += 1;
+                    }
+                });
+            });
+            return result;
+        }
+
+        validateAiReview(payload) {
+            const errors = [];
+            const source = payload && typeof payload === 'object' ? payload : null;
+            if (!source) {
+                errors.push('AI 结果不是合法 JSON 对象');
+                return { ok: false, errors, review: null };
+            }
+            if (source.schemaVersion && source.schemaVersion !== AI_REVIEW_SCHEMA_VERSION) {
+                errors.push(`schemaVersion 不是 ${AI_REVIEW_SCHEMA_VERSION}`);
+            }
+            if (!Array.isArray(source.suggestions)) {
+                errors.push('缺少 suggestions 数组');
+                return { ok: false, errors, review: null };
+            }
+            const review = normalizeAiReview(source);
+            if (review.suggestions.length === 0 && !review.summary) {
+                errors.push('AI 结果既没有 summary 也没有 suggestions');
+            }
+            review.suggestions.forEach((suggestion, index) => {
+                if (suggestion.action === 'annotate' && !suggestion.noteId) {
+                    errors.push(`第 ${index + 1} 条 annotate 缺少 noteId`);
+                }
+                if (suggestion.action === 'tag' && !suggestion.noteId) {
+                    errors.push(`第 ${index + 1} 条 tag 缺少 noteId`);
+                }
+                if (suggestion.action === 'create' && (!suggestion.examId || !suggestion.content)) {
+                    errors.push(`第 ${index + 1} 条 create 缺少 examId 或 content`);
+                }
+                if (suggestion.action === 'annotate' && !suggestion.analysis) {
+                    errors.push(`第 ${index + 1} 条 annotate 缺少 analysis`);
+                }
+            });
+            return { ok: errors.length === 0, errors, review };
+        }
+
+        ingestAiReview(payload, options) {
+            const validation = this.validateAiReview(payload);
+            if (!validation.ok || !validation.review) {
+                return { ok: false, errors: validation.errors, added: 0 };
+            }
+            const review = validation.review;
+            const opts = options || {};
+            let added = 0;
+            this.mutate((state) => {
+                const existingKeys = new Set(state.aiInbox.map((item) => {
+                    const suggestion = item.suggestion || {};
+                    return [suggestion.action, suggestion.noteId, suggestion.id, suggestion.content].join('|');
+                }));
+                review.suggestions.forEach((suggestion) => {
+                    const key = [suggestion.action, suggestion.noteId, suggestion.id, suggestion.content].join('|');
+                    if (existingKeys.has(key)) {
+                        return;
+                    }
+                    existingKeys.add(key);
+                    state.aiInbox.push({
+                        id: generateId('inbox'),
+                        receivedAt: nowIso(),
+                        model: opts.model || review.model || '',
+                        summary: review.summary,
+                        status: 'pending',
+                        suggestion: suggestion
+                    });
+                    added += 1;
+                });
+            });
+            return { ok: true, errors: [], added, summary: review.summary, review };
+        }
+
+        listAiInbox(status) {
+            const state = this.load();
+            const wanted = status || 'pending';
+            return state.aiInbox
+                .filter((item) => wanted === 'all' || item.status === wanted)
+                .map((item) => clone(item));
+        }
+
+        acceptSuggestion(inboxId) {
+            const target = asString(inboxId);
+            let applied = false;
+            this.mutate((state) => {
+                const item = state.aiInbox.find((entry) => entry.id === target && entry.status === 'pending');
+                if (!item) {
+                    return;
+                }
+                const suggestion = item.suggestion || {};
+                if (suggestion.action === 'annotate' && suggestion.noteId) {
+                    const note = state.notes.find((entry) => entry.id === suggestion.noteId);
+                    if (note && suggestion.analysis) {
+                        note.ai = Object.assign({}, note.ai || {}, {
+                            analysis: suggestion.analysis,
+                            model: item.model || (note.ai && note.ai.model) || '',
+                            updatedAt: nowIso()
+                        });
+                        note.updatedAt = nowIso();
+                        applied = true;
+                    }
+                } else if (suggestion.action === 'tag' && suggestion.noteId) {
+                    const note = state.notes.find((entry) => entry.id === suggestion.noteId);
+                    if (note && Array.isArray(suggestion.tags)) {
+                        note.tags = normalizeTags(note.tags.concat(suggestion.tags));
+                        note.ai = Object.assign({}, note.ai || {}, {
+                            tags: normalizeTags(((note.ai && note.ai.tags) || []).concat(suggestion.tags)),
+                            updatedAt: nowIso()
+                        });
+                        note.updatedAt = nowIso();
+                        applied = true;
+                    }
+                } else if (suggestion.action === 'create' && suggestion.examId && suggestion.content) {
+                    const note = normalizeNote({
+                        examId: suggestion.examId,
+                        examTitle: suggestion.examTitle || '',
+                        examType: suggestion.examType || 'reading',
+                        anchorType: 'question',
+                        questionNumber: suggestion.questionNumber,
+                        questionNumbers: suggestion.questionNumbers,
+                        questionLabel: suggestion.questionNumber ? `Q${suggestion.questionNumber}` : '',
+                        quote: suggestion.quote,
+                        content: suggestion.content,
+                        tags: suggestion.tags
+                    });
+                    note.ai = Object.assign({}, note.ai, {
+                        model: item.model || '',
+                        analysis: suggestion.analysis || '由 AI 建议创建',
+                        updatedAt: nowIso()
+                    });
+                    state.notes.push(note);
+                    applied = true;
+                }
+                if (applied) {
+                    item.status = 'accepted';
+                }
+            });
+            return applied;
+        }
+
+        rejectSuggestion(inboxId) {
+            const target = asString(inboxId);
+            let rejected = false;
+            this.mutate((state) => {
+                const item = state.aiInbox.find((entry) => entry.id === target && entry.status === 'pending');
+                if (item) {
+                    item.status = 'rejected';
+                    rejected = true;
+                }
+            });
+            return rejected;
+        }
+
+        acceptAllSuggestions() {
+            const pending = this.listAiInbox('pending');
+            let count = 0;
+            pending.forEach((item) => {
+                if (this.acceptSuggestion(item.id)) {
+                    count += 1;
+                }
+            });
+            return count;
+        }
+
+        getStorageInfo() {
+            const storage = this.getLocalStorage();
+            return {
+                key: this.storageKey,
+                available: Boolean(storage),
+                size: storage ? String(storage.getItem(this.storageKey) || '').length : 0
+            };
+        }
+
+        isFileSystemSupported() {
+            return Boolean(global.showDirectoryPicker);
+        }
+
+        async connectDirectory() {
+            if (!this.isFileSystemSupported()) {
+                throw new Error('当前浏览器不支持文件夹授权（请使用桌面版 Chrome/Edge，并通过 http/https 访问）');
+            }
+            const handle = await global.showDirectoryPicker({ id: 'ielts-notes', mode: 'readwrite' });
+            const permission = await this.ensureHandlePermission(handle, true);
+            if (!permission) {
+                throw new Error('未获得文件夹读写权限');
+            }
+            this.dirHandle = handle;
+            if (this.idb) {
+                try {
+                    await this.idb.set(DIR_HANDLE_KEY, handle);
+                } catch (error) {
+                    console.warn('[AnnotationStore] 保存文件夹句柄失败:', error);
+                }
+            }
+            return handle;
+        }
+
+        async restoreDirectory() {
+            if (this.dirHandle || !this.idb) {
+                return this.dirHandle;
+            }
+            try {
+                const handle = await this.idb.get(DIR_HANDLE_KEY);
+                if (!handle) {
+                    return null;
+                }
+                const permission = await this.ensureHandlePermission(handle, false);
+                if (permission) {
+                    this.dirHandle = handle;
+                }
+                return handle;
+            } catch (error) {
+                console.warn('[AnnotationStore] 恢复文件夹句柄失败:', error);
+                return null;
+            }
+        }
+
+        async disconnectDirectory() {
+            this.dirHandle = null;
+            if (this.idb) {
+                try {
+                    await this.idb.remove(DIR_HANDLE_KEY);
+                } catch (error) {
+                    console.warn('[AnnotationStore] 移除文件夹句柄失败:', error);
+                }
+            }
+            return true;
+        }
+
+        async ensureHandlePermission(handle, request) {
+            if (!handle) {
+                return false;
+            }
+            const opts = { mode: 'readwrite' };
+            if (typeof handle.queryPermission === 'function') {
+                const state = await handle.queryPermission(opts);
+                if (state === 'granted') {
+                    return true;
+                }
+                if (state === 'denied') {
+                    return false;
+                }
+            }
+            if (!request || typeof handle.requestPermission !== 'function') {
+                return false;
+            }
+            const requested = await handle.requestPermission(opts);
+            return requested === 'granted';
+        }
+
+        async ensureDirectoryReady(requestPermission) {
+            const handle = this.dirHandle || await this.restoreDirectory();
+            if (!handle) {
+                throw new Error('尚未授权笔记文件夹');
+            }
+            const granted = await this.ensureHandlePermission(handle, Boolean(requestPermission));
+            if (!granted) {
+                throw new Error('笔记文件夹权限已失效，请重新授权');
+            }
+            this.dirHandle = handle;
+            return handle;
+        }
+
+        async writeFileToDirectory(name, content, mimeType) {
+            const handle = await this.ensureDirectoryReady(true);
+            const fileHandle = await handle.getFileHandle(name, { create: true });
+            const writable = await fileHandle.createWritable();
+            try {
+                await writable.write(new Blob([content], { type: mimeType || 'application/json' }));
+            } finally {
+                await writable.close();
+            }
+            return true;
+        }
+
+        async readFileFromDirectory(name, requestPermission) {
+            const handle = await this.ensureDirectoryReady(requestPermission === true);
+            try {
+                const fileHandle = await handle.getFileHandle(name);
+                const file = await fileHandle.getFile();
+                return await file.text();
+            } catch (error) {
+                if (error && (error.name === 'NotFoundError' || /not found/i.test(String(error.message || '')))) {
+                    return null;
+                }
+                throw error;
+            }
+        }
+
+        async syncToDirectory() {
+            const payload = this.exportPayload();
+            const markdown = this.buildAiMarkdown();
+            await this.writeFileToDirectory('annotations.json', JSON.stringify(payload, null, 2), 'application/json');
+            await this.writeFileToDirectory('ai-context.md', markdown, 'text/markdown');
+            return {
+                files: ['annotations.json', 'ai-context.md'],
+                exportedAt: payload.exportedAt
+            };
+        }
+
+        async readAiReviewFromDirectory() {
+            const raw = await this.readFileFromDirectory('ai-review.json', true);
+            if (!raw) {
+                throw new Error('文件夹中没有 ai-review.json，请先让 AI 生成分析结果');
+            }
+            const parsed = safeJsonParse(raw, null);
+            if (!parsed) {
+                throw new Error('ai-review.json 不是合法 JSON');
+            }
+            return parsed;
+        }
+
+        async readAiContextFromDirectory() {
+            return this.readFileFromDirectory('ai-context.md', true);
+        }
+    }
+
+    AnnotationStore.STORAGE_KEY = STORAGE_KEY;
+    AnnotationStore.SCHEMA_VERSION = SCHEMA_VERSION;
+    AnnotationStore.AI_REVIEW_SCHEMA_VERSION = AI_REVIEW_SCHEMA_VERSION;
+    AnnotationStore.normalizeAiReview = normalizeAiReview;
+
+    global.AnnotationStore = AnnotationStore;
+    if (typeof global.getAnnotationStore !== 'function') {
+        global.getAnnotationStore = function getAnnotationStore() {
+            if (!global.__annotationStoreInstance) {
+                global.__annotationStoreInstance = new AnnotationStore();
+            }
+            return global.__annotationStoreInstance;
+        };
+    }
+})(typeof window !== 'undefined' ? window : globalThis);
+
+
+/* ===== js/services/reviewInsights.js ===== */
+/**
+ * 练习回顾与错题解析数据服务
+ *
+ * 练习记录本身只保存答案、正确答案与比较结果；阅读解析文本存放在
+ * `assets/generated/reading-explanations/` 的生成资产中。本服务负责：
+ * 1. 按需加载解析 manifest 与单篇解析脚本；
+ * 2. 把练习记录的标准答案条目与逐题解析合并；
+ * 3. 生成「错题解析」视图与 Markdown 文本所需的数据结构。
+ *
+ * 不发起任何网络请求：解析脚本通过 <script> 标签按需注入。
+ */
+(function initReviewInsights(global) {
+    'use strict';
+
+    if (global.ReviewInsights) {
+        return;
+    }
+
+    const MANIFEST_URL = 'assets/generated/reading-explanations/manifest.js';
+    const DATA_BASE_URL = 'assets/generated/reading-explanations/';
+    const registryStore = new Map();
+    const explanationCache = new Map();
+    let manifestPromise = null;
+
+    function ensureRegistry() {
+        if (global.__READING_EXPLANATION_DATA__
+            && typeof global.__READING_EXPLANATION_DATA__.register === 'function') {
+            return global.__READING_EXPLANATION_DATA__;
+        }
+        const api = {
+            register(id, payload) {
+                if (!id || !payload || typeof payload !== 'object') {
+                    throw new Error('reading_explanation_payload_invalid');
+                }
+                registryStore.set(String(id), payload);
+            },
+            get(id) {
+                if (!id) {
+                    return null;
+                }
+                const found = registryStore.get(String(id));
+                return found ? JSON.parse(JSON.stringify(found)) : null;
+            },
+            has(id) {
+                return Boolean(id) && registryStore.has(String(id));
+            },
+            keys() {
+                return Array.from(registryStore.keys());
+            },
+            clear() {
+                registryStore.clear();
+            }
+        };
+        global.__READING_EXPLANATION_DATA__ = api;
+        return api;
+    }
+
+    function loadScript(url) {
+        return new Promise((resolve, reject) => {
+            if (typeof document === 'undefined') {
+                reject(new Error('当前环境不支持脚本加载'));
+                return;
+            }
+            const existing = Array.from(document.querySelectorAll('script[src]'))
+                .find((node) => {
+                    try {
+                        return new URL(node.src, document.baseURI).href === new URL(url, document.baseURI).href;
+                    } catch (_) {
+                        return node.getAttribute('src') === url;
+                    }
+                });
+            if (existing) {
+                resolve();
+                return;
+            }
+            const script = document.createElement('script');
+            script.src = url;
+            script.async = true;
+            script.onload = () => resolve();
+            script.onerror = () => {
+                try {
+                    script.remove();
+                } catch (_) {
+                    // ignore
+                }
+                reject(new Error(`解析资源加载失败: ${url}`));
+            };
+            document.head.appendChild(script);
+        });
+    }
+
+    function ensureManifest() {
+        if (global.__READING_EXPLANATION_MANIFEST__) {
+            return Promise.resolve(global.__READING_EXPLANATION_MANIFEST__);
+        }
+        if (!manifestPromise) {
+            manifestPromise = loadScript(MANIFEST_URL)
+                .then(() => global.__READING_EXPLANATION_MANIFEST__ || {})
+                .catch((error) => {
+                    console.warn('[ReviewInsights] 解析 manifest 加载失败:', error);
+                    return {};
+                });
+        }
+        return manifestPromise;
+    }
+
+    async function loadExplanation(examId) {
+        const key = String(examId || '').trim();
+        if (!key) {
+            return null;
+        }
+        if (explanationCache.has(key)) {
+            return explanationCache.get(key);
+        }
+        const manifest = await ensureManifest();
+        const entry = manifest[key];
+        if (!entry || !entry.dataKey) {
+            explanationCache.set(key, null);
+            return null;
+        }
+        const registry = ensureRegistry();
+        if (!registry.has(entry.dataKey)) {
+            try {
+                await loadScript(`${DATA_BASE_URL}${entry.dataKey}.js`);
+            } catch (error) {
+                console.warn('[ReviewInsights] 解析脚本加载失败:', key, error);
+                explanationCache.set(key, null);
+                return null;
+            }
+        }
+        const payload = registry.get(entry.dataKey) || null;
+        explanationCache.set(key, payload);
+        return payload;
+    }
+
+    function normalizeQuestionNumber(value) {
+        const num = Number(value);
+        if (!Number.isFinite(num)) {
+            return null;
+        }
+        const rounded = Math.floor(num);
+        return rounded > 0 ? rounded : null;
+    }
+
+    function parseExplanationText(text) {
+        const raw = String(text || '').replace(/\r\n?/g, '\n').trim();
+        const result = {
+            raw,
+            translation: '',
+            answer: '',
+            analysis: ''
+        };
+        if (!raw) {
+            return result;
+        }
+        const lines = raw.split('\n');
+        let current = 'raw';
+        const buffers = { translation: [], answer: [], analysis: [] };
+        const pushBuffer = (key) => {
+            const value = buffers[key].join('\n').trim();
+            if (value) {
+                result[key] = value;
+            }
+        };
+        lines.forEach((line) => {
+            const trimmed = line.trim();
+            const matched = trimmed.match(/^(题目翻译|翻译|答案|解析|定位|考点)\s*[：:]\s*(.*)$/);
+            if (matched) {
+                const label = matched[1];
+                if (label === '题目翻译' || label === '翻译') {
+                    if (current === 'translation') {
+                        buffers.translation.push(matched[2]);
+                    } else {
+                        pushBuffer('translation');
+                        current = 'translation';
+                        buffers.translation = [matched[2]];
+                    }
+                } else if (label === '答案') {
+                    if (current === 'answer') {
+                        buffers.answer.push(matched[2]);
+                    } else {
+                        pushBuffer('answer');
+                        current = 'answer';
+                        buffers.answer = [matched[2]];
+                    }
+                } else {
+                    if (current === 'analysis') {
+                        buffers.analysis.push(`${label}：${matched[2]}`);
+                    } else {
+                        pushBuffer('analysis');
+                        current = 'analysis';
+                        buffers.analysis = [`${label}：${matched[2]}`];
+                    }
+                }
+                return;
+            }
+            if (current === 'translation') {
+                buffers.translation.push(line);
+            } else if (current === 'answer') {
+                buffers.answer.push(line);
+            } else if (current === 'analysis') {
+                buffers.analysis.push(line);
+            }
+        });
+        pushBuffer('translation');
+        pushBuffer('answer');
+        pushBuffer('analysis');
+        return result;
+    }
+
+    function buildExplanationMap(payload) {
+        const map = new Map();
+        if (!payload || !Array.isArray(payload.questionExplanations)) {
+            return map;
+        }
+        payload.questionExplanations.forEach((section) => {
+            const items = Array.isArray(section && section.items) ? section.items : [];
+            items.forEach((item) => {
+                if (!item) {
+                    return;
+                }
+                const number = normalizeQuestionNumber(item.questionNumber);
+                const questionId = item.questionId ? String(item.questionId) : '';
+                const parsed = parseExplanationText(item.text || '');
+                const entry = {
+                    sectionTitle: section.sectionTitle || '',
+                    questionNumber: number,
+                    questionId,
+                    text: String(item.text || '').trim(),
+                    translation: parsed.translation,
+                    answer: parsed.answer,
+                    analysis: parsed.analysis
+                };
+                if (number) {
+                    map.set(`n:${number}`, entry);
+                }
+                if (questionId) {
+                    map.set(`id:${questionId.toLowerCase()}`, entry);
+                }
+            });
+        });
+        return map;
+    }
+
+    function resolveExplanationForEntry(map, entry) {
+        if (!map || !entry) {
+            return null;
+        }
+        const byNumber = normalizeQuestionNumber(entry.questionNumber);
+        if (byNumber && map.has(`n:${byNumber}`)) {
+            return map.get(`n:${byNumber}`);
+        }
+        const display = String(entry.displayNumber || '').replace(/[^\d]/g, '');
+        const displayNumber = normalizeQuestionNumber(display);
+        if (displayNumber && map.has(`n:${displayNumber}`)) {
+            return map.get(`n:${displayNumber}`);
+        }
+        const candidates = [
+            entry.canonicalKey,
+            entry.questionId,
+            entry.key,
+            ...(Array.isArray(entry.originalKeys) ? entry.originalKeys : [])
+        ].filter(Boolean);
+        for (const candidate of candidates) {
+            const normalized = String(candidate).toLowerCase();
+            if (map.has(`id:${normalized}`)) {
+                return map.get(`id:${normalized}`);
+            }
+            const numeric = normalizeQuestionNumber(String(candidate).replace(/[^\d]/g, ''));
+            if (numeric && map.has(`n:${numeric}`)) {
+                return map.get(`n:${numeric}`);
+            }
+        }
+        return null;
+    }
+
+    function getNormalizedEntries(record) {
+        const utils = global.AnswerComparisonUtils;
+        if (utils && typeof utils.getNormalizedEntries === 'function') {
+            return utils.getNormalizedEntries(record) || [];
+        }
+        if (record && record.answerComparison && typeof record.answerComparison === 'object') {
+            return Object.keys(record.answerComparison).map((key) => {
+                const item = record.answerComparison[key] || {};
+                const number = normalizeQuestionNumber(String(key).replace(/[^\d]/g, ''));
+                return {
+                    canonicalKey: key,
+                    questionNumber: number,
+                    displayNumber: number ? String(number) : key,
+                    userAnswer: item.userAnswer,
+                    correctAnswer: item.correctAnswer,
+                    isCorrect: item.isCorrect,
+                    hasUserAnswer: item.userAnswer != null && String(item.userAnswer).trim() !== '',
+                    hasCorrectAnswer: item.correctAnswer != null && String(item.correctAnswer).trim() !== ''
+                };
+            });
+        }
+        return [];
+    }
+
+    function summarizeEntries(entries) {
+        const utils = global.AnswerComparisonUtils;
+        if (utils && typeof utils.summariseEntries === 'function') {
+            return utils.summariseEntries(entries);
+        }
+        const total = entries.length;
+        const unanswered = entries.filter((entry) => !entry.hasUserAnswer).length;
+        const correct = entries.filter((entry) => entry.isCorrect === true).length;
+        return {
+            total,
+            correct,
+            incorrect: total - correct - unanswered,
+            unanswered
+        };
+    }
+
+    function normalizeRecordNotes(record) {
+        const collected = [];
+        const sources = [record && record.notes, record && record.realData && record.realData.notes];
+        sources.forEach((list) => {
+            if (!Array.isArray(list)) {
+                return;
+            }
+            list.forEach((note) => {
+                if (!note || typeof note !== 'object') {
+                    return;
+                }
+                collected.push(note);
+            });
+        });
+        const seen = new Set();
+        return collected.filter((note) => {
+            const key = String(note.id || `${note.questionNumber}_${note.content}`);
+            if (seen.has(key)) {
+                return false;
+            }
+            seen.add(key);
+            return true;
+        });
+    }
+
+    async function build(record) {
+        if (!record || typeof record !== 'object') {
+            throw new Error('练习记录为空');
+        }
+        const groups = [];
+        const suiteEntries = Array.isArray(record.suiteEntries)
+            ? record.suiteEntries.filter(Boolean)
+            : [];
+        if (suiteEntries.length > 0) {
+            for (const entry of suiteEntries) {
+                const examId = String(entry.examId || '').trim();
+                const explanationPayload = await loadExplanation(examId);
+                const explanationMap = buildExplanationMap(explanationPayload);
+                const entries = getNormalizedEntries(entry).map((item) => Object.assign({}, item, {
+                    explanation: resolveExplanationForEntry(explanationMap, item)
+                }));
+                groups.push({
+                    examId,
+                    title: entry.title
+                        || (entry.metadata && entry.metadata.examTitle)
+                        || examId
+                        || '套题分篇',
+                    entries,
+                    summary: summarizeEntries(entries),
+                    hasExplanation: Boolean(explanationPayload)
+                });
+            }
+        } else {
+            const examId = String(record.examId || (record.metadata && record.metadata.examId) || '').trim();
+            const explanationPayload = await loadExplanation(examId);
+            const explanationMap = buildExplanationMap(explanationPayload);
+            const entries = getNormalizedEntries(record).map((item) => Object.assign({}, item, {
+                explanation: resolveExplanationForEntry(explanationMap, item)
+            }));
+            groups.push({
+                examId,
+                title: record.title
+                    || (record.metadata && record.metadata.examTitle)
+                    || examId
+                    || '本次练习',
+                entries,
+                summary: summarizeEntries(entries),
+                hasExplanation: Boolean(explanationPayload)
+            });
+        }
+        const allEntries = groups.reduce((acc, group) => acc.concat(group.entries), []);
+        const wrongEntries = allEntries.filter((entry) => entry.isCorrect === false || !entry.hasUserAnswer);
+        const stats = summarizeEntries(allEntries);
+        const recordNotes = normalizeRecordNotes(record);
+        const storedNotes = typeof global.getAnnotationStore === 'function'
+            ? groups.reduce((acc, group) => {
+                if (!group.examId) {
+                    return acc;
+                }
+                return acc.concat(global.getAnnotationStore().listNotes({ examId: group.examId }));
+            }, [])
+            : [];
+        const notes = recordNotes.concat(storedNotes.filter((note) => {
+            return !recordNotes.some((item) => item.id && item.id === note.id);
+        }));
+        return {
+            record,
+            groups,
+            entries: allEntries,
+            wrongEntries,
+            stats,
+            notes,
+            noteText: typeof record.noteText === 'string'
+                ? record.noteText
+                : (typeof record.realData?.noteText === 'string' ? record.realData.noteText : ''),
+            hasAnyExplanation: groups.some((group) => group.hasExplanation)
+        };
+    }
+
+    function buildMarkdown(record, reviewData) {
+        const data = reviewData || {};
+        const groups = Array.isArray(data.groups) ? data.groups : [];
+        const lines = [];
+        lines.push(`# 练习回顾：${record.title || record.examId || '未命名'}`);
+        lines.push('');
+        lines.push(`- 练习时间：${record.date || record.startTime || '未知'}`);
+        lines.push(`- 得分：${(data.stats && data.stats.correct) || 0}/${(data.stats && data.stats.total) || 0}`);
+        lines.push('');
+        groups.forEach((group) => {
+            if (!group.entries.length) {
+                return;
+            }
+            lines.push(`## ${group.title} (${group.examId})`);
+            lines.push('');
+            group.entries.forEach((entry) => {
+                if (entry.isCorrect === true) {
+                    return;
+                }
+                const number = entry.displayNumber || entry.questionNumber || '';
+                lines.push(`### Q${number}`);
+                lines.push(`- 我的答案：${entry.userAnswer || '未作答'}`);
+                lines.push(`- 正确答案：${entry.correctAnswer || '无'}`);
+                if (entry.explanation && entry.explanation.analysis) {
+                    lines.push('');
+                    lines.push(entry.explanation.analysis);
+                }
+                lines.push('');
+            });
+        });
+        return lines.join('\n');
+    }
+
+    const api = {
+        ensureManifest,
+        loadExplanation,
+        parseExplanationText,
+        buildExplanationMap,
+        resolveExplanationForEntry,
+        build,
+        buildMarkdown
+    };
+
+    global.ReviewInsights = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+
+/* ===== js/utils/answerComparisonUtils.js ===== */
+(function(global) {
+    'use strict';
+
+    const MAX_QUESTION_NUMBER = 200;
+    const NOISE_KEYS = new Set([
+        'playback-speed',
+        'playbackspeed',
+        'volume-slider',
+        'volumeslider',
+        'audio-volume',
+        'audioCurrentTime',
+        'audio-duration',
+        'audioDuration',
+        'settings',
+        'lastFocusElement',
+        'sessionid',
+        'examid',
+        'nextExamId',
+        'previousExamId',
+        'folder',
+        'source',
+        'result',
+        'metadata',
+        'practiceSettings'
+    ]);
+    const NOISE_PATTERNS = [
+        /playback/i,
+        /volume/i,
+        /slider/i,
+        /speed/i,
+        /audio/i,
+        /duration/i,
+        /config/i
+    ];
+    const NO_ANSWER_MARKERS = new Set([
+        'no answer',
+        '未作答',
+        'none',
+        'n/a',
+        'null',
+        'undefined',
+        'no-answer'
+    ]);
+    function getAnswerMatchCore() {
+        const core = global.AnswerMatchCore;
+        if (!core || typeof core !== 'object') {
+            return null;
+        }
+        return core;
+    }
+
+    function toStringKey(value) {
+        if (value == null) {
+            return '';
+        }
+        return String(value).trim();
+    }
+
+    function normalizeKey(rawKey) {
+        const original = toStringKey(rawKey);
+        if (!original) {
+            return { canonicalKey: null, questionNumber: null, originalKey: original };
+        }
+
+        const lowered = original.toLowerCase();
+
+        // 处理范围题号（如 q21-22 或 21-22），保留完整键用于展示
+        const rangeMatch = lowered.match(/^q?(\d+)\s*-\s*(\d+)$/);
+        if (rangeMatch) {
+            const start = parseInt(rangeMatch[1], 10);
+            const end = parseInt(rangeMatch[2], 10);
+            const canonicalKey = `q${start}-${end}`;
+            return {
+                canonicalKey,
+                questionNumber: Number.isFinite(start) ? start : null,
+                originalKey: original,
+                rangeLabel: `${start}-${end}`
+            };
+        }
+
+        let preferredDigits = null;
+        try {
+            const qDigitPattern = /(?:^|[^a-z0-9])q(\d{1,4})/g;
+            let match = null;
+            while ((match = qDigitPattern.exec(lowered)) !== null) {
+                preferredDigits = match[1];
+            }
+        } catch (_) {
+            preferredDigits = null;
+        }
+
+        const digitMatch = preferredDigits
+            ? [null, preferredDigits]
+            : lowered.match(/(\d{1,4})/);
+        let questionNumber = null;
+        let canonicalKey = lowered;
+
+        if (digitMatch) {
+            questionNumber = parseInt(digitMatch[1], 10);
+            if (Number.isFinite(questionNumber)) {
+                canonicalKey = `q${questionNumber}`;
+            } else {
+                questionNumber = null;
+            }
+        } else if (/^q[a-z]+$/.test(lowered)) {
+            canonicalKey = lowered;
+        } else if (/^[a-z]$/.test(lowered)) {
+            canonicalKey = `q${lowered}`;
+        } else if (lowered.startsWith('question')) {
+            const numeric = lowered.replace(/question/i, '').trim();
+            if (numeric) {
+                return normalizeKey(numeric);
+            }
+        }
+
+        return { canonicalKey, questionNumber, originalKey: original };
+    }
+
+    function isNoiseKey(canonicalKey, questionNumber) {
+        if (!canonicalKey) {
+            return true;
+        }
+
+        if (NOISE_KEYS.has(canonicalKey)) {
+            return true;
+        }
+
+        for (const pattern of NOISE_PATTERNS) {
+            if (pattern.test(canonicalKey)) {
+                return true;
+            }
+        }
+
+        if (questionNumber != null) {
+            if (!Number.isFinite(questionNumber) || questionNumber <= 0 || questionNumber > MAX_QUESTION_NUMBER) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    function normalizeForComparison(value) {
+        if (value == null) {
+            return { display: null, normalized: null };
+        }
+
+        if (Array.isArray(value)) {
+            const joined = value
+                .map(item => toStringKey(item))
+                .filter(Boolean)
+                .join(', ');
+            return normalizeForComparison(joined);
+        }
+
+        if (typeof value === 'object') {
+            if (value.answer != null) {
+                return normalizeForComparison(value.answer);
+            }
+            if (value.value != null) {
+                return normalizeForComparison(value.value);
+            }
+            // 无法提取有效值的对象，返回null
+            return { display: null, normalized: null };
+        }
+
+        const str = toStringKey(value);
+        if (!str) {
+            return { display: null, normalized: null };
+        }
+
+        const collapsed = str.replace(/\s+/g, ' ').trim();
+        
+        // 过滤 [object Object] 这样的无效字符串
+        if (/^\[object\s/i.test(collapsed)) {
+            return { display: null, normalized: null };
+        }
+        
+        const lowered = collapsed.toLowerCase();
+
+        if (NO_ANSWER_MARKERS.has(lowered)) {
+            return { display: null, normalized: null };
+        }
+
+        const core = getAnswerMatchCore();
+        if (core && typeof core.splitAnswerTokens === 'function') {
+            const tokens = core.splitAnswerTokens(collapsed);
+            if (!Array.isArray(tokens) || !tokens.length) {
+                return { display: null, normalized: null };
+            }
+            if (tokens.length === 1) {
+                const normalizedText = String(tokens[0]);
+                return { display: normalizedText, normalized: normalizedText };
+            }
+            return { display: tokens.join(', '), normalized: tokens.slice() };
+        }
+        if (core && typeof core.normalizeToken === 'function') {
+            const normalized = core.normalizeToken(collapsed);
+            if (!normalized) {
+                return { display: null, normalized: null };
+            }
+            const normalizedText = String(normalized);
+            return { display: normalizedText, normalized: normalizedText };
+        }
+
+        return { display: collapsed, normalized: lowered };
+    }
+
+    function answersMatch(userInfo, correctInfo) {
+        if (!userInfo || !correctInfo) {
+            return null;
+        }
+
+        if (userInfo.normalized == null && correctInfo.normalized == null) {
+            return null;
+        }
+
+        if (userInfo.normalized == null) {
+            return false;
+        }
+
+        if (correctInfo.normalized == null) {
+            return false;
+        }
+
+        const core = getAnswerMatchCore();
+        if (core && typeof core.compareAnswers === 'function') {
+            return core.compareAnswers(userInfo.normalized, correctInfo.normalized) === true;
+        }
+        return String(userInfo.normalized) === String(correctInfo.normalized);
+    }
+
+    function mergeSourceMaps(sources) {
+        const target = {};
+        sources.forEach(source => {
+            if (!source || typeof source !== 'object') {
+                return;
+            }
+            Object.keys(source).forEach(key => {
+                if (key == null) {
+                    return;
+                }
+                const strKey = String(key).trim();
+                if (!strKey) {
+                    return;
+                }
+                if (target[strKey] == null || target[strKey] === '') {
+                    target[strKey] = source[key];
+                }
+            });
+        });
+        return target;
+    }
+
+    function extractFromComparison(comparison, selector) {
+        if (!comparison || typeof comparison !== 'object') {
+            return {};
+        }
+        const result = {};
+        Object.keys(comparison).forEach(key => {
+            const entry = comparison[key];
+            if (entry && typeof entry === 'object') {
+                const value = selector(entry);
+                if (value != null) {
+                    result[key] = value;
+                }
+            }
+        });
+        return result;
+    }
+
+    function extractFromDetails(details, selector) {
+        if (!details || typeof details !== 'object') {
+            return {};
+        }
+        const result = {};
+        Object.keys(details).forEach(key => {
+            const entry = details[key];
+            if (entry && typeof entry === 'object') {
+                const value = selector(entry);
+                if (value != null) {
+                    result[key] = value;
+                }
+            }
+        });
+        return result;
+    }
+
+    function lookupAnswer(map, keyVariants) {
+        for (const key of keyVariants) {
+            if (key && map[key] != null) {
+                return map[key];
+            }
+        }
+        return null;
+    }
+
+    function alignLetterKeys(entryMap) {
+        const letterKeys = Object.keys(entryMap).filter(key => /^q[a-z]+$/.test(key) && entryMap[key]);
+        if (letterKeys.length === 0) {
+            return;
+        }
+
+        const numericEntries = Object.keys(entryMap)
+            .map(key => ({ key, entry: entryMap[key] }))
+            .filter(item => item.entry && Number.isFinite(item.entry.questionNumber))
+            .sort((a, b) => a.entry.questionNumber - b.entry.questionNumber);
+
+        if (numericEntries.length === 0) {
+            return;
+        }
+
+        const sortedLetterKeys = letterKeys.slice().sort();
+        const requiredLength = sortedLetterKeys.length;
+
+        for (let start = 0; start <= numericEntries.length - requiredLength; start += 1) {
+            const firstNumber = numericEntries[start].entry.questionNumber;
+            const lastNumber = numericEntries[start + requiredLength - 1].entry.questionNumber;
+
+            if (!Number.isFinite(firstNumber) || !Number.isFinite(lastNumber)) {
+                continue;
+            }
+
+            if ((lastNumber - firstNumber + 1) !== requiredLength) {
+                continue;
+            }
+
+            for (let index = 0; index < requiredLength; index += 1) {
+                const letterKey = sortedLetterKeys[index];
+                const numericKey = numericEntries[start + index].key;
+                const letterEntry = entryMap[letterKey];
+                const numericEntry = entryMap[numericKey];
+
+                if (!letterEntry || !numericEntry) {
+                    continue;
+                }
+
+                if (!numericEntry.hasUserAnswer && letterEntry.hasUserAnswer) {
+                    numericEntry.userAnswer = letterEntry.userAnswer;
+                    numericEntry.userInfo = letterEntry.userInfo;
+                    numericEntry.hasUserAnswer = true;
+                }
+
+                if (!numericEntry.hasCorrectAnswer && letterEntry.hasCorrectAnswer) {
+                    numericEntry.correctAnswer = letterEntry.correctAnswer;
+                    numericEntry.correctInfo = letterEntry.correctInfo;
+                    numericEntry.hasCorrectAnswer = true;
+                }
+            }
+
+            sortedLetterKeys.forEach(letterKey => {
+                delete entryMap[letterKey];
+            });
+            break;
+        }
+    }
+
+    function finaliseEntry(entry) {
+        const displayNumber = entry.rangeLabel
+            ? entry.rangeLabel
+            : entry.questionNumber != null
+            ? String(entry.questionNumber)
+            : entry.canonicalKey ? entry.canonicalKey.replace(/^q/i, '').toUpperCase() : '';
+
+        const userDisplay = entry.hasUserAnswer ? entry.userAnswer : 'No Answer';
+        const correctDisplay = entry.hasCorrectAnswer ? entry.correctAnswer : 'N/A';
+        const isCorrect = answersMatch(entry.userInfo, entry.correctInfo);
+
+        return {
+            canonicalKey: entry.canonicalKey,
+            originalKeys: Array.from(entry.originalKeys),
+            questionNumber: entry.questionNumber,
+            displayNumber,
+            userAnswer: userDisplay,
+            correctAnswer: correctDisplay,
+            isCorrect,
+            hasUserAnswer: entry.hasUserAnswer,
+            hasCorrectAnswer: entry.hasCorrectAnswer
+        };
+    }
+
+    function getNormalizedEntries(record) {
+        if (!record || typeof record !== 'object') {
+            return [];
+        }
+
+        const comparisonSources = [
+            record.answerComparison,
+            record.realData && record.realData.answerComparison
+        ].filter(Boolean);
+
+        const userSources = [
+            extractFromComparison(record.answerComparison, entry => entry.userAnswer ?? entry.user ?? entry.answer),
+            extractFromComparison(record.realData && record.realData.answerComparison, entry => entry.userAnswer ?? entry.user ?? entry.answer),
+            record.answers,
+            record.realData && record.realData.answers,
+            extractFromDetails(record.scoreInfo && record.scoreInfo.details, entry => entry.userAnswer ?? entry.user),
+            extractFromDetails(record.realData && record.realData.scoreInfo && record.realData.scoreInfo.details, entry => entry.userAnswer ?? entry.user)
+        ].filter(Boolean);
+
+        const correctSources = [
+            extractFromComparison(record.answerComparison, entry => entry.correctAnswer ?? entry.correct),
+            extractFromComparison(record.realData && record.realData.answerComparison, entry => entry.correctAnswer ?? entry.correct),
+            record.correctAnswers,
+            record.realData && record.realData.correctAnswers,
+            extractFromDetails(record.scoreInfo && record.scoreInfo.details, entry => entry.correctAnswer ?? entry.correct),
+            extractFromDetails(record.realData && record.realData.scoreInfo && record.realData.scoreInfo.details, entry => entry.correctAnswer ?? entry.correct)
+        ].filter(Boolean);
+
+        const comparisonMap = mergeSourceMaps(comparisonSources);
+        const userMap = mergeSourceMaps(userSources);
+        const correctMap = mergeSourceMaps(correctSources);
+
+        const allKeys = new Set([
+            ...Object.keys(comparisonMap),
+            ...Object.keys(userMap),
+            ...Object.keys(correctMap)
+        ]);
+
+        const entryMap = {};
+
+        allKeys.forEach(rawKey => {
+            const keyInfo = normalizeKey(rawKey);
+            if (!keyInfo.canonicalKey) {
+                return;
+            }
+            if (isNoiseKey(keyInfo.canonicalKey, keyInfo.questionNumber)) {
+                return;
+            }
+
+            if (!entryMap[keyInfo.canonicalKey]) {
+                entryMap[keyInfo.canonicalKey] = {
+                    canonicalKey: keyInfo.canonicalKey,
+                    questionNumber: keyInfo.questionNumber,
+                    rangeLabel: keyInfo.rangeLabel || null,
+                    originalKeys: new Set(),
+                    userAnswer: null,
+                    correctAnswer: null,
+                    hasUserAnswer: false,
+                    hasCorrectAnswer: false,
+                    userInfo: { display: null, normalized: null },
+                    correctInfo: { display: null, normalized: null }
+                };
+            }
+
+            const entry = entryMap[keyInfo.canonicalKey];
+            entry.originalKeys.add(keyInfo.originalKey);
+
+            if (keyInfo.questionNumber != null && entry.questionNumber == null) {
+                entry.questionNumber = keyInfo.questionNumber;
+            }
+            if (keyInfo.rangeLabel && !entry.rangeLabel) {
+                entry.rangeLabel = keyInfo.rangeLabel;
+            }
+
+            const lookupKeys = [
+                keyInfo.originalKey,
+                keyInfo.canonicalKey,
+                keyInfo.questionNumber != null ? String(keyInfo.questionNumber) : null,
+                keyInfo.questionNumber != null ? `q${keyInfo.questionNumber}` : null
+            ].filter(Boolean);
+
+            const userValue = lookupAnswer(userMap, lookupKeys);
+            if (!entry.hasUserAnswer && userValue != null) {
+                const userInfo = normalizeForComparison(userValue);
+                if (userInfo.display != null) {
+                    entry.userAnswer = userInfo.display;
+                    entry.hasUserAnswer = true;
+                }
+                entry.userInfo = userInfo;
+            }
+
+            const correctValue = lookupAnswer(correctMap, lookupKeys);
+            if (!entry.hasCorrectAnswer && correctValue != null) {
+                const correctInfo = normalizeForComparison(correctValue);
+                if (correctInfo.display != null) {
+                    entry.correctAnswer = correctInfo.display;
+                    entry.hasCorrectAnswer = true;
+                }
+                entry.correctInfo = correctInfo;
+            }
+
+            if ((!entry.hasUserAnswer || !entry.hasCorrectAnswer) && comparisonMap[keyInfo.originalKey]) {
+                const fromComparison = comparisonMap[keyInfo.originalKey];
+                if (fromComparison && typeof fromComparison === 'object') {
+                    if (!entry.hasUserAnswer && (fromComparison.userAnswer || fromComparison.user || fromComparison.answer)) {
+                        const compUserInfo = normalizeForComparison(fromComparison.userAnswer ?? fromComparison.user ?? fromComparison.answer);
+                        if (compUserInfo.display != null) {
+                            entry.userAnswer = compUserInfo.display;
+                            entry.hasUserAnswer = true;
+                        }
+                        entry.userInfo = compUserInfo;
+                    }
+                    if (!entry.hasCorrectAnswer && (fromComparison.correctAnswer || fromComparison.correct)) {
+                        const compCorrectInfo = normalizeForComparison(fromComparison.correctAnswer ?? fromComparison.correct);
+                        if (compCorrectInfo.display != null) {
+                            entry.correctAnswer = compCorrectInfo.display;
+                            entry.hasCorrectAnswer = true;
+                        }
+                        entry.correctInfo = compCorrectInfo;
+                    }
+                }
+            }
+        });
+
+        alignLetterKeys(entryMap);
+
+        const entries = Object.keys(entryMap)
+            .map(key => entryMap[key])
+            .filter(entry => entry && (entry.hasUserAnswer || entry.hasCorrectAnswer));
+
+        const finalEntries = entries.map(finaliseEntry);
+
+        return finalEntries.sort((a, b) => {
+            const aNumber = Number.isFinite(a.questionNumber) ? a.questionNumber : null;
+            const bNumber = Number.isFinite(b.questionNumber) ? b.questionNumber : null;
+
+            if (aNumber != null && bNumber != null) {
+                return aNumber - bNumber;
+            }
+            if (aNumber != null) {
+                return -1;
+            }
+            if (bNumber != null) {
+                return 1;
+            }
+            return a.displayNumber.localeCompare(b.displayNumber, undefined, { sensitivity: 'base' });
+        });
+    }
+
+    function summariseEntries(entries) {
+        if (!Array.isArray(entries) || entries.length === 0) {
+            return {
+                total: 0,
+                correct: 0,
+                incorrect: 0,
+                unanswered: 0
+            };
+        }
+
+        let correct = 0;
+        let incorrect = 0;
+        let unanswered = 0;
+
+        entries.forEach(entry => {
+            if (!entry) {
+                return;
+            }
+            if (!entry.hasUserAnswer || entry.userAnswer == null || entry.userAnswer === 'No Answer') {
+                unanswered += 1;
+                return;
+            }
+            if (entry.isCorrect === true) {
+                correct += 1;
+            } else {
+                incorrect += 1;
+            }
+        });
+
+        return {
+            total: entries.length,
+            correct,
+            incorrect,
+            unanswered
+        };
+    }
+
+    function getAllExamIndexes(globalObj) {
+        let readingIndex = null;
+        if (globalObj && typeof globalObj.getReadingExamIndex === 'function') {
+            try {
+                readingIndex = globalObj.getReadingExamIndex();
+            } catch (_) {
+                readingIndex = null;
+            }
+        }
+        const sources = [
+            readingIndex,
+            globalObj.__READING_EXAM_INDEX__,
+            globalObj.examIndex,
+            globalObj.readingExamIndex,
+            globalObj.listeningExamIndex,
+            globalObj.fullExamIndex,
+            globalObj.practiceExamIndex
+        ];
+        return sources
+            .filter(Array.isArray)
+            .reduce((acc, list) => acc.concat(list), []);
+    }
+
+    function normalizeTitle(title) {
+        return toStringKey(title)
+            .toLowerCase()
+            .replace(/[\s\-_\u3000]+/g, '')
+            .replace(/[^\w\u4e00-\u9fa5]/g, '');
+    }
+
+    function findExamEntry(record, metadata, globalObj) {
+        const indexes = getAllExamIndexes(globalObj);
+        if (indexes.length === 0) {
+            return null;
+        }
+
+        const candidateIds = [
+            record && record.examId,
+            record && record.originalExamId,
+            record && record.derivedExamId,
+            record && record.realData && record.realData.examId,
+            metadata && metadata.examId,
+            metadata && metadata.id
+        ]
+            .map(toStringKey)
+            .filter(Boolean);
+
+        // 1. 精确 ID 匹配
+        if (candidateIds.length > 0) {
+            const idLookup = new Map();
+            indexes.forEach(item => {
+                if (!item || typeof item !== 'object') {
+                    return;
+                }
+                const itemId = toStringKey(item.id);
+                if (itemId) {
+                    idLookup.set(itemId.toLowerCase(), item);
+                }
+            });
+
+            for (const id of candidateIds) {
+                const normalizedId = id.toLowerCase();
+                if (idLookup.has(normalizedId)) {
+                    return idLookup.get(normalizedId);
+                }
+            }
+        }
+
+        // 2. 通过 URL 路径匹配（针对全量题库）
+        if (record && record.url) {
+            const urlPath = record.url.toLowerCase();
+            const match = indexes.find(item => {
+                if (!item || !item.path) return false;
+                const itemPath = item.path.toLowerCase();
+                // 提取 URL 中的文件夹名称
+                const urlParts = urlPath.split('/').filter(Boolean);
+                const pathParts = itemPath.split('/').filter(Boolean);
+                
+                // 检查是否有共同的文件夹路径
+                for (let i = 0; i < Math.min(urlParts.length, pathParts.length); i++) {
+                    if (urlParts[urlParts.length - 1 - i] === pathParts[pathParts.length - 1 - i]) {
+                        return true;
+                    }
+                }
+                return false;
+            });
+            if (match) {
+                console.log('[AnswerComparisonUtils] 通过 URL 路径匹配到题目:', match.id, match.title);
+                return match;
+            }
+        }
+
+        // 3. 精确标题匹配
+        const candidateTitles = [
+            metadata && metadata.examTitle,
+            metadata && metadata.title,
+            record && record.title,
+            record && record.examTitle,
+            record && record.realData && record.realData.title
+        ]
+            .map(normalizeTitle)
+            .filter(Boolean);
+
+        if (candidateTitles.length > 0) {
+            const titleLookup = new Map();
+            indexes.forEach(item => {
+                if (!item || typeof item !== 'object') {
+                    return;
+                }
+                const itemTitle = normalizeTitle(item.title);
+                if (itemTitle) {
+                    titleLookup.set(itemTitle, item);
+                }
+            });
+
+            for (const title of candidateTitles) {
+                if (titleLookup.has(title)) {
+                    return titleLookup.get(title);
+                }
+            }
+            
+            // 4. 模糊标题匹配（移除标签前缀后比较）
+            for (const candidateTitle of candidateTitles) {
+                const match = indexes.find(item => {
+                    if (!item || !item.title) return false;
+                    const itemTitle = normalizeTitle(item.title);
+                    // 移除标签前缀，如 "[听力全量-...] City Development" vs "City Development"
+                    const cleanCandidate = candidateTitle.replace(/^\[.*?\]\s*/, '');
+                    const cleanItem = itemTitle.replace(/^\[.*?\]\s*/, '');
+                    return cleanCandidate === cleanItem || 
+                           (cleanCandidate.length > 5 && cleanItem.includes(cleanCandidate)) ||
+                           (cleanItem.length > 5 && cleanCandidate.includes(cleanItem));
+                });
+                if (match) {
+                    console.log('[AnswerComparisonUtils] 通过模糊标题匹配到题目:', match.id, match.title);
+                    return match;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    function inferCategory(record, metadata, examEntry) {
+        if (examEntry && examEntry.category) {
+            return examEntry.category;
+        }
+
+        if (metadata && metadata.category && metadata.category !== 'Unknown') {
+            return metadata.category;
+        }
+
+        const candidates = [
+            record && record.examId,
+            metadata && metadata.examId,
+            metadata && metadata.title,
+            metadata && metadata.examTitle,
+            record && record.originalExamId
+        ]
+            .map(toStringKey)
+            .filter(Boolean);
+
+        for (const item of candidates) {
+            const match = item.match(/p([1-4])/i);
+            if (match) {
+                return `P${match[1]}`;
+            }
+        }
+
+        if (examEntry && examEntry.type === 'listening') {
+            return examEntry.category || 'Listening';
+        }
+
+        return metadata && metadata.category ? metadata.category : 'Unknown';
+    }
+
+    function enrichRecordMetadata(record) {
+        if (!record || typeof record !== 'object') {
+            return {
+                category: 'Unknown',
+                frequency: 'unknown',
+                examTitle: record && record.examId ? record.examId : '未知题目'
+            };
+        }
+
+        const metadata = Object.assign({}, record.metadata || {});
+
+        if (metadata.__enrichedMetadata) {
+            record.metadata = metadata;
+            return metadata;
+        }
+
+        const globalObj = global || {};
+        const examEntry = findExamEntry(record, metadata, globalObj);
+
+        if (examEntry) {
+            if (examEntry.title && !metadata.examTitle) {
+                metadata.examTitle = examEntry.title;
+            }
+            if (examEntry.frequency && !metadata.frequency) {
+                metadata.frequency = examEntry.frequency;
+            }
+            if (examEntry.type && !metadata.type) {
+                metadata.type = examEntry.type;
+            }
+        }
+
+        metadata.category = inferCategory(record, metadata, examEntry);
+        if (!metadata.frequency) {
+            if (examEntry && examEntry.frequency) {
+                metadata.frequency = examEntry.frequency;
+            } else if (metadata.frequency == null) {
+                metadata.frequency = 'unknown';
+            }
+        }
+
+        if (!metadata.examTitle) {
+            metadata.examTitle = record.title || record.examId || '未知题目';
+        }
+
+        metadata.__enrichedMetadata = true;
+
+        record.metadata = metadata;
+
+        if (!record.category || record.category === 'Unknown') {
+            record.category = metadata.category;
+        }
+
+        if (!record.frequency || record.frequency === 'unknown') {
+            record.frequency = metadata.frequency;
+        }
+
+        if (!record.title && metadata.examTitle) {
+            record.title = metadata.examTitle;
+        }
+
+        return metadata;
+    }
+
+    function withEnrichedMetadata(record) {
+        if (!record || typeof record !== 'object') {
+            return record;
+        }
+        const clone = Object.assign({}, record);
+        clone.metadata = Object.assign({}, record.metadata || {});
+        enrichRecordMetadata(clone);
+        return clone;
+    }
+
+    const AnswerComparisonUtils = {
+        getNormalizedEntries,
+        summariseEntries,
+        enrichRecordMetadata,
+        withEnrichedMetadata
+    };
+
+    global.AnswerComparisonUtils = AnswerComparisonUtils;
+
+    if (typeof module !== 'undefined' && module.exports) {
+        module.exports = AnswerComparisonUtils;
+    }
+
+})(typeof window !== 'undefined' ? window : globalThis);
+
+
 /* ===== js/utils/markdownExporter.js ===== */
 /**
  * Markdown 导出器
@@ -1796,7 +4079,36 @@ class MarkdownExporter {
             markdown += `**准确率:** ${metrics.percentage}%\n`;
             markdown += `**用时:** ${record.duration || 0}秒\n`;
         }
-        
+
+        const notes = Array.isArray(record.notes)
+            ? record.notes
+            : (Array.isArray(record.realData?.notes) ? record.realData.notes : []);
+        const noteText = typeof record.noteText === 'string'
+            ? record.noteText
+            : (typeof record.realData?.noteText === 'string' ? record.realData.noteText : '');
+        if (notes.length || noteText) {
+            markdown += '\n#### 我的笔记\n\n';
+            if (noteText) {
+                markdown += `${noteText}\n\n`;
+            }
+            notes.forEach((note) => {
+                if (!note || typeof note !== 'object') {
+                    return;
+                }
+                const label = note.questionLabel
+                    || (note.questionNumber ? `Q${note.questionNumber}` : '整篇');
+                const tags = Array.isArray(note.tags) && note.tags.length ? ` [${note.tags.join(' / ')}]` : '';
+                markdown += `- **${label}**${tags}: ${String(note.content || '').replace(/\n/g, ' ')}\n`;
+                if (note.quote) {
+                    markdown += `  > ${String(note.quote).replace(/\n/g, ' ')}\n`;
+                }
+                if (note.ai && note.ai.analysis) {
+                    markdown += `  - AI 批注：${String(note.ai.analysis).replace(/\n/g, ' ')}\n`;
+                }
+            });
+            markdown += '\n';
+        }
+
         return markdown;
     }
 
@@ -2281,12 +4593,23 @@ class PracticeRecordModal {
         this.replayTriggerElement = null;
         this.boundReplayClickHandler = null;
         this.boundReplayKeyHandler = null;
+        this.activeTab = 'answers';
+        this.reviewData = null;
+        this.reviewLoading = false;
+        this.reviewError = null;
+        this.reviewFilter = 'wrong';
 
         window.practiceRecordModal = this;
     }
 
-    show(record) {
+    show(record, options = {}) {
         try {
+            this.initialTab = options && options.tab === 'review' ? 'review' : 'answers';
+            this.activeTab = this.initialTab;
+            this.reviewData = null;
+            this.reviewLoading = false;
+            this.reviewError = null;
+            this.reviewFilter = 'wrong';
             let processedRecord = record;
 
             if (window.DataConsistencyManager) {
@@ -2312,6 +4635,9 @@ class PracticeRecordModal {
                     this.modalElement.classList.add('show');
                 }
             }, 10);
+            if (this.initialTab === 'review') {
+                this.activateTab('review', this.modalElement);
+            }
         } catch (error) {
             console.error('[PracticeRecordModal] \u663e\u793a\u5931\u8d25:', error);
             if (typeof window.showMessage === 'function') {
@@ -2380,33 +4706,54 @@ class PracticeRecordModal {
         };
         document.addEventListener('keydown', this.boundEscHandler);
 
+        const tabButtons = Array.from(modal.querySelectorAll('[data-record-tab]'));
+        tabButtons.forEach((button) => {
+            button.addEventListener('click', () => {
+                this.activateTab(button.dataset.recordTab, modal);
+            });
+        });
+
+        const replayAction = modal.querySelector('.record-replay-action');
+        if (replayAction) {
+            replayAction.addEventListener('click', () => {
+                this.launchReplay();
+            });
+        }
+
+        const exportReview = modal.querySelector('.record-review-export');
+        if (exportReview) {
+            exportReview.addEventListener('click', () => {
+                this.exportReview();
+            });
+        }
+
+        const openNotes = modal.querySelector('[data-record-open-notes]');
+        if (openNotes) {
+            openNotes.addEventListener('click', () => {
+                this.hide();
+                const ensure = window.AppEntry && typeof window.AppEntry.ensureMoreToolsGroup === 'function'
+                    ? window.AppEntry.ensureMoreToolsGroup()
+                    : Promise.resolve();
+                Promise.resolve(ensure).then(() => {
+                    if (window.NotesView && typeof window.NotesView.open === 'function') {
+                        window.NotesView.open();
+                    } else if (typeof window.showMessage === 'function') {
+                        window.showMessage('笔记中心尚未就绪，请从「更多」进入。', 'info');
+                    }
+                }).catch((error) => {
+                    console.error('[PracticeRecordModal] 加载笔记中心失败:', error);
+                    if (typeof window.showMessage === 'function') {
+                        window.showMessage('笔记中心加载失败', 'error');
+                    }
+                });
+            });
+        }
+
         const replayTrigger = modal.querySelector('.record-summary-replay-trigger');
         if (replayTrigger) {
             this.replayTriggerElement = replayTrigger;
             const launchReplay = async () => {
-                const replayRecord = this.currentRecord;
-                if (!replayRecord) {
-                    if (typeof window.showMessage === 'function') {
-                        window.showMessage('未找到可回放记录', 'error');
-                    }
-                    return;
-                }
-                if (!window.app || typeof window.app.openPracticeRecordReplay !== 'function') {
-                    if (typeof window.showMessage === 'function') {
-                        window.showMessage('当前版本不支持记录回放', 'error');
-                    }
-                    return;
-                }
-
-                closeModal();
-                try {
-                    await window.app.openPracticeRecordReplay(replayRecord);
-                } catch (error) {
-                    console.error('[PracticeRecordModal] 启动回放失败:', error);
-                    if (typeof window.showMessage === 'function') {
-                        window.showMessage(`无法回放该记录：${error.message || '未知错误'}`, 'error');
-                    }
-                }
+                await this.launchReplay();
             };
 
             this.boundReplayClickHandler = (event) => {
@@ -2423,6 +4770,297 @@ class PracticeRecordModal {
             replayTrigger.addEventListener('click', this.boundReplayClickHandler);
             replayTrigger.addEventListener('keydown', this.boundReplayKeyHandler);
         }
+    }
+
+    async launchReplay() {
+        const replayRecord = this.currentRecord;
+        if (!replayRecord) {
+            if (typeof window.showMessage === 'function') {
+                window.showMessage('未找到可回放记录', 'error');
+            }
+            return;
+        }
+        if (!window.app || typeof window.app.openPracticeRecordReplay !== 'function') {
+            if (typeof window.showMessage === 'function') {
+                window.showMessage('当前版本不支持记录回放', 'error');
+            }
+            return;
+        }
+        this.hide();
+        try {
+            await window.app.openPracticeRecordReplay(replayRecord);
+        } catch (error) {
+            console.error('[PracticeRecordModal] 启动回放失败:', error);
+            if (typeof window.showMessage === 'function') {
+                window.showMessage(`无法回放该记录：${error.message || '未知错误'}`, 'error');
+            }
+        }
+    }
+
+    activateTab(tabName, modal = this.modalElement) {
+        if (!modal) {
+            return;
+        }
+        const allowed = ['answers', 'review', 'notes'];
+        const target = allowed.indexOf(tabName) >= 0 ? tabName : 'answers';
+        this.activeTab = target;
+        modal.querySelectorAll('[data-record-tab]').forEach((button) => {
+            const active = button.dataset.recordTab === target;
+            button.classList.toggle('active', active);
+            button.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        modal.querySelectorAll('[data-record-pane]').forEach((pane) => {
+            const active = pane.dataset.recordPane === target;
+            pane.classList.toggle('active', active);
+            if (active) {
+                pane.removeAttribute('hidden');
+            } else {
+                pane.setAttribute('hidden', '');
+            }
+        });
+        if (target === 'review' && !this.reviewData && !this.reviewLoading) {
+            this.loadReview(modal);
+        }
+    }
+
+    async loadReview(modal = this.modalElement) {
+        if (!modal) {
+            return;
+        }
+        const pane = modal.querySelector('[data-record-pane="review"]');
+        if (!pane) {
+            return;
+        }
+        if (!window.ReviewInsights || typeof window.ReviewInsights.build !== 'function') {
+            pane.innerHTML = '<div class="record-review-error">错题解析服务未加载，请刷新页面后重试。</div>';
+            return;
+        }
+        this.reviewLoading = true;
+        this.reviewError = null;
+        pane.innerHTML = '<div class="record-review-loading">正在加载错题解析…</div>';
+        try {
+            this.reviewData = await window.ReviewInsights.build(this.currentRecord);
+        } catch (error) {
+            console.error('[PracticeRecordModal] 加载错题解析失败:', error);
+            this.reviewError = error;
+            pane.innerHTML = `<div class="record-review-error">加载错题解析失败：${this.escapeHtml(error.message || '未知错误')}</div>`;
+            this.reviewLoading = false;
+            return;
+        }
+        this.reviewLoading = false;
+        this.renderReviewPane(modal);
+    }
+
+    renderReviewPane(modal = this.modalElement) {
+        if (!modal) {
+            return;
+        }
+        const pane = modal.querySelector('[data-record-pane="review"]');
+        if (!pane || !this.reviewData) {
+            return;
+        }
+        const data = this.reviewData;
+        const wrongTotal = data.wrongEntries.length;
+        const filter = this.reviewFilter;
+        const filters = [
+            { key: 'wrong', label: '错题与未作答', count: wrongTotal },
+            { key: 'unanswered', label: '未作答', count: data.stats.unanswered || 0 },
+            { key: 'all', label: '全部题目', count: data.stats.total || 0 }
+        ];
+        const filterHtml = filters.map((item) => `
+            <button type="button" class="record-review-filter${filter === item.key ? ' active' : ''}" data-review-filter="${item.key}">
+                ${this.escapeHtml(item.label)} <span>${item.count}</span>
+            </button>
+        `).join('');
+        const groupsHtml = data.groups.map((group) => {
+            const entries = group.entries.filter((entry) => this.matchesReviewFilter(entry, filter));
+            if (!entries.length) {
+                return '';
+            }
+            return `
+                <section class="record-review-group">
+                    <h5>${this.escapeHtml(group.title)}${group.hasExplanation ? '' : ' <span class="record-review-note">暂无解析文本</span>'}</h5>
+                    ${entries.map((entry) => this.renderReviewCard(entry)).join('')}
+                </section>
+            `;
+        }).join('');
+        const empty = !groupsHtml;
+        pane.innerHTML = `
+            <div class="record-review-toolbar">
+                <div class="record-review-filters">${filterHtml}</div>
+                <div class="record-review-meta">
+                    ${data.hasAnyExplanation ? '解析已加载' : '该记录暂无可用解析文本'} · 共 ${data.stats.total} 题
+                </div>
+            </div>
+            ${data.noteText ? `<div class="record-review-noteText"><strong>整篇笔记：</strong><div>${this.escapeHtml(data.noteText)}</div></div>` : ''}
+            ${empty ? '<div class="record-review-empty">没有符合条件的题目，试试切换筛选。</div>' : groupsHtml}
+        `;
+        pane.querySelectorAll('[data-review-filter]').forEach((button) => {
+            button.addEventListener('click', () => {
+                this.reviewFilter = button.dataset.reviewFilter;
+                this.renderReviewPane(modal);
+            });
+        });
+    }
+
+    matchesReviewFilter(entry, filter) {
+        if (!entry) {
+            return false;
+        }
+        if (filter === 'all') {
+            return true;
+        }
+        if (filter === 'unanswered') {
+            return !entry.hasUserAnswer;
+        }
+        return entry.isCorrect === false || !entry.hasUserAnswer;
+    }
+
+    renderReviewCard(entry) {
+        const explanation = entry.explanation || null;
+        const verdict = !entry.hasUserAnswer
+            ? '未作答'
+            : (entry.isCorrect === false ? '错题' : (entry.isCorrect === true ? '正确' : '待判定'));
+        const verdictClass = !entry.hasUserAnswer
+            ? 'unanswered'
+            : (entry.isCorrect === false ? 'incorrect' : (entry.isCorrect === true ? 'correct' : 'unknown'));
+        const label = entry.displayNumber || (entry.questionNumber ? `Q${entry.questionNumber}` : '');
+        const user = this.truncateAnswer(entry.userAnswer, 220) || '未作答';
+        const correct = this.truncateAnswer(entry.correctAnswer, 220) || '无';
+        const analysisText = explanation
+            ? (explanation.analysis || explanation.text || '')
+            : '';
+        const translationText = explanation ? explanation.translation : '';
+        return `
+            <article class="record-review-card ${verdictClass}">
+                <header class="record-review-card-head">
+                    <span class="record-review-q">Q${this.escapeHtml(label)}</span>
+                    <span class="record-review-verdict ${verdictClass}">${this.escapeHtml(verdict)}</span>
+                    <span class="record-review-answers">
+                        <span class="record-review-answer"><em>我的</em> ${this.escapeHtml(user)}</span>
+                        <span class="record-review-answer correct"><em>正确</em> ${this.escapeHtml(correct)}</span>
+                    </span>
+                </header>
+                ${analysisText
+                    ? `<div class="record-review-analysis">${this.escapeHtml(analysisText)}</div>`
+                    : '<div class="record-review-analysis record-review-analysis--missing">这道题暂无文本解析，可打开原卷回顾查看定位与上下文。</div>'}
+                ${translationText ? `<details class="record-review-translation"><summary>题目翻译</summary><div>${this.escapeHtml(translationText)}</div></details>` : ''}
+            </article>
+        `;
+    }
+
+    async exportReview() {
+        try {
+            if (!this.reviewData) {
+                if (!window.ReviewInsights) {
+                    throw new Error('错题解析服务未加载');
+                }
+                this.reviewData = await window.ReviewInsights.build(this.currentRecord);
+            }
+            const markdown = window.ReviewInsights.buildMarkdown(this.currentRecord, this.reviewData);
+            const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement('a');
+            anchor.href = url;
+            anchor.download = `review_${this.currentRecord.id || 'record'}_${new Date().toISOString().split('T')[0]}.md`;
+            document.body.appendChild(anchor);
+            anchor.click();
+            document.body.removeChild(anchor);
+            URL.revokeObjectURL(url);
+            if (typeof window.showMessage === 'function') {
+                window.showMessage('错题解析已导出', 'success');
+            }
+        } catch (error) {
+            console.error('[PracticeRecordModal] 导出解析失败:', error);
+            if (typeof window.showMessage === 'function') {
+                window.showMessage(`导出解析失败：${error.message || '未知错误'}`, 'error');
+            }
+        }
+    }
+
+    collectRecordNotes(record) {
+        const notes = [];
+        const sources = [record && record.notes, record && record.realData && record.realData.notes];
+        sources.forEach((list) => {
+            if (!Array.isArray(list)) {
+                return;
+            }
+            list.forEach((note) => {
+                if (note && typeof note === 'object') {
+                    notes.push(note);
+                }
+            });
+        });
+        const examIds = new Set();
+        if (record && record.examId) {
+            examIds.add(String(record.examId));
+        }
+        if (Array.isArray(record && record.suiteEntries)) {
+            record.suiteEntries.forEach((entry) => {
+                if (entry && entry.examId) {
+                    examIds.add(String(entry.examId));
+                }
+            });
+        }
+        try {
+            if (typeof window.getAnnotationStore === 'function') {
+                const store = window.getAnnotationStore();
+                examIds.forEach((examId) => {
+                    store.listNotes({ examId: examId }).forEach((note) => {
+                        notes.push(note);
+                    });
+                });
+            }
+        } catch (error) {
+            console.warn('[PracticeRecordModal] 读取笔记失败:', error);
+        }
+        const seen = new Set();
+        return notes.filter((note) => {
+            const key = String(note.id || `${note.questionNumber || ''}_${note.content || ''}`);
+            if (seen.has(key)) {
+                return false;
+            }
+            seen.add(key);
+            return true;
+        });
+    }
+
+    generateNotesPreview(record) {
+        const notes = this.collectRecordNotes(record);
+        const noteText = typeof record.noteText === 'string'
+            ? record.noteText
+            : (typeof record.realData?.noteText === 'string' ? record.realData.noteText : '');
+        const count = notes.length + (noteText ? 1 : 0);
+        const noteItems = notes.map((note) => {
+            const label = note.questionLabel
+                || (note.questionNumber ? `Q${note.questionNumber}` : '整篇');
+            const tags = Array.isArray(note.tags) ? note.tags : [];
+            const aiAnalysis = note.ai && note.ai.analysis ? note.ai.analysis : '';
+            return `
+                <article class="record-note-item">
+                    <header>
+                        <span class="record-note-q">${this.escapeHtml(label)}</span>
+                        ${tags.map((tag) => `<span class="record-note-tag">${this.escapeHtml(tag)}</span>`).join('')}
+                    </header>
+                    ${note.quote ? `<blockquote>${this.escapeHtml(note.quote)}</blockquote>` : ''}
+                    <div class="record-note-content">${this.escapeHtml(note.content || '')}</div>
+                    ${aiAnalysis ? `<div class="record-note-ai"><strong>AI 批注</strong>${this.escapeHtml(aiAnalysis)}</div>` : ''}
+                </article>
+            `;
+        }).join('');
+        const html = `
+            <div class="record-notes-preview">
+                <div class="record-notes-toolbar">
+                    <h5>我的笔记</h5>
+                    <button type="button" class="btn btn-secondary record-open-notes" data-record-open-notes>
+                        打开笔记中心
+                    </button>
+                </div>
+                ${noteText ? `<div class="record-note-page"><strong>整篇笔记</strong><div>${this.escapeHtml(noteText)}</div></div>` : ''}
+                ${noteItems || (!noteText ? '<div class="record-notes-empty">这次练习还没有笔记。练习页右上角的「笔记」按钮可以边做题边记，并自动出现在这里。</div>' : '')}
+            </div>
+        `;
+        return { html, count };
     }
 
     createModalHtml(record) {
@@ -2455,15 +5093,26 @@ class PracticeRecordModal {
         }
 
         const answerSection = this.generateAnswerTable(record);
+        const notesPreview = this.generateNotesPreview(record);
+        const noteCount = notesPreview.count;
+        const wrongTotal = incorrectCount + unansweredCount;
 
         return `
             <div id="${this.modalId}" class="modal-overlay">
-                <div class="modal-container">
+                <div class="modal-container practice-record-modal">
                     <div class="modal-header">
-                        <h3 class="modal-title">\u7ec3\u4e60\u8bb0\u5f55\u8be6\u60c5</h3>
-                        <button class="modal-close" aria-label="\u5173\u95ed\u5f39\u7a97">
-                            <i class="fas fa-times"></i>
-                        </button>
+                        <h3 class="modal-title">练习记录详情</h3>
+                        <div class="record-modal-header-actions">
+                            <button class="record-header-btn primary record-replay-action" type="button" aria-label="打开原卷回顾">
+                                <span aria-hidden="true">↗</span> 打开原卷回顾
+                            </button>
+                            <button class="record-header-btn record-review-export" type="button" aria-label="导出错题解析">
+                                导出解析
+                            </button>
+                            <button class="modal-close" aria-label="关闭弹窗">
+                                <i class="fas fa-times"></i>
+                            </button>
+                        </div>
                     </div>
                     <div class="modal-body">
                         <div class="record-summary">
@@ -2472,35 +5121,54 @@ class PracticeRecordModal {
                             </h4>
                             <div class="record-meta">
                                 <div class="meta-item">
-                                    <span class="meta-label">\u7ec3\u4e60\u65f6\u95f4\uff1a</span>
+                                    <span class="meta-label">练习时间：</span>
                                     <span class="meta-value">${this.escapeHtml(formattedStart)}</span>
                                 </div>
                                 <div class="meta-item">
-                                    <span class="meta-label">\u7528\u65f6\uff1a</span>
+                                    <span class="meta-label">用时：</span>
                                     <span class="meta-value">${this.escapeHtml(formattedDuration)}</span>
                                 </div>
                                 <div class="meta-item">
-                                    <span class="meta-label">\u5f97\u5206\uff1a</span>
+                                    <span class="meta-label">得分：</span>
                                     <span class="meta-value score-highlight">${this.escapeHtml(score)}</span>
                                 </div>
                                 <div class="meta-item">
-                                    <span class="meta-label">\u51c6\u786e\u7387\uff1a</span>
-                                    <span class="meta-value">${accuracyPercent != null ? `${accuracyPercent}%` : '\u672a\u77e5'}</span>
+                                    <span class="meta-label">准确率：</span>
+                                    <span class="meta-value">${accuracyPercent != null ? `${accuracyPercent}%` : '未知'}</span>
                                 </div>
                                 <div class="meta-item">
-                                    <span class="meta-label">\u9519\u9898\u6570\uff1a</span>
+                                    <span class="meta-label">错题数：</span>
                                     <span class="meta-value error-count">${incorrectCount}</span>
                                 </div>
                                 <div class="meta-item">
-                                    <span class="meta-label">\u672a\u4f5c\u7b54\uff1a</span>
+                                    <span class="meta-label">未作答：</span>
                                     <span class="meta-value unanswered-count">${unansweredCount}</span>
                                 </div>
                                 ${multiSuiteInfo}
                             </div>
                         </div>
-                        <div class="answer-details">
-                            <h5>\u7b54\u9898\u8be6\u60c5</h5>
-                            ${answerSection}
+                        <div class="record-tabbar" role="tablist" aria-label="练习记录内容">
+                            <button class="record-tab active" type="button" role="tab" aria-selected="true" data-record-tab="answers">
+                                答题详情
+                            </button>
+                            <button class="record-tab" type="button" role="tab" aria-selected="false" data-record-tab="review">
+                                错题解析 <span class="record-tab-badge" data-record-badge="review">${wrongTotal}</span>
+                            </button>
+                            <button class="record-tab" type="button" role="tab" aria-selected="false" data-record-tab="notes">
+                                我的笔记 <span class="record-tab-badge" data-record-badge="notes">${noteCount}</span>
+                            </button>
+                        </div>
+                        <div class="record-tab-pane active" data-record-pane="answers" role="tabpanel">
+                            <div class="answer-details">
+                                <h5>答题详情</h5>
+                                ${answerSection}
+                            </div>
+                        </div>
+                        <div class="record-tab-pane" data-record-pane="review" role="tabpanel" hidden>
+                            <div class="record-review-loading">正在加载错题解析…</div>
+                        </div>
+                        <div class="record-tab-pane" data-record-pane="notes" role="tabpanel" hidden>
+                            ${notesPreview.html}
                         </div>
                     </div>
                 </div>
@@ -3459,7 +6127,7 @@ class PracticeRecordModal {
 window.practiceRecordModal = new PracticeRecordModal();
 
 if (!window.practiceRecordModal.showById) {
-    window.practiceRecordModal.showById = async function showById(recordId) {
+    window.practiceRecordModal.showById = async function showById(recordId, options) {
         try {
             const normalise = (value) => (value == null ? '' : String(value));
             const targetId = normalise(recordId);
@@ -3472,7 +6140,7 @@ if (!window.practiceRecordModal.showById) {
                 throw new Error('\u8bb0\u5f55\u4e0d\u5b58\u5728');
             }
 
-            this.show(record);
+            this.show(record, options || {});
         } catch (error) {
             console.error('[PracticeRecordModal] showById \u5931\u8d25:', error);
             if (typeof window.showMessage === 'function') {
@@ -3835,7 +6503,7 @@ class PracticeHistoryEnhancer {
     /**
       * 显示记录详情
       */
-    async showRecordDetails(recordId) {
+    async showRecordDetails(recordId, options = {}) {
         try {
             // 尝试从不同的数据源获取记录
             const record = await this.fetchRecordById(recordId);
@@ -3846,7 +6514,7 @@ class PracticeHistoryEnhancer {
             
             // 使用练习记录弹窗组件显示详情
             if (window.practiceRecordModal) {
-                window.practiceRecordModal.show(record);
+                window.practiceRecordModal.show(record, options || {});
             } else {
                 throw new Error('PracticeRecordModal 组件未加载');
             }
@@ -6438,6 +9106,12 @@ class PracticeRecorder {
         const highlights = Array.isArray(payload.highlights)
             ? payload.highlights.slice()
             : (Array.isArray(payload.realData?.highlights) ? payload.realData.highlights.slice() : []);
+        const notes = Array.isArray(payload.notes)
+            ? payload.notes.filter((note) => note && typeof note === 'object').slice()
+            : (Array.isArray(payload.realData?.notes) ? payload.realData.notes.slice() : []);
+        const noteText = typeof payload.noteText === 'string'
+            ? payload.noteText
+            : (typeof payload.realData?.noteText === 'string' ? payload.realData.noteText : '');
         const scrollY = Number.isFinite(Number(payload.scrollY))
             ? Number(payload.scrollY)
             : (Number.isFinite(Number(payload.realData?.scrollY)) ? Number(payload.realData.scrollY) : 0);
@@ -6466,6 +9140,8 @@ class PracticeRecorder {
                 answerDetails,
                 answerComparison: normalizedComparison,
                 highlights,
+                notes,
+                noteText,
                 scrollY,
                 questionTypeMap: payload.questionTypeMap || payload.realData?.questionTypeMap || {},
                 questionTypePerformance: payload.questionTypePerformance || payload.realData?.questionTypePerformance || {},
@@ -6481,6 +9157,8 @@ class PracticeRecorder {
                     questionTypeMap: payload.questionTypeMap || payload.realData?.questionTypeMap || {},
                     questionTypePerformance: payload.questionTypePerformance || payload.realData?.questionTypePerformance || {},
                     highlights,
+                    notes,
+                    noteText,
                     scrollY,
                     scoreInfo: Object.assign({}, scoreInfo, { details: answerDetails })
                 })
@@ -7169,6 +9847,20 @@ class PracticeRecorder {
         } else if (Array.isArray(results?.realData?.highlights) && results.realData.highlights.length > 0) {
             practiceRecord.highlights = results.realData.highlights.slice();
             practiceRecord.realData.highlights = results.realData.highlights.slice();
+        }
+        const recordNotes = Array.isArray(results?.notes)
+            ? results.notes.filter((note) => note && typeof note === 'object').slice()
+            : (Array.isArray(results?.realData?.notes) ? results.realData.notes.slice() : []);
+        if (recordNotes.length > 0) {
+            practiceRecord.notes = recordNotes;
+            practiceRecord.realData.notes = recordNotes.slice();
+        }
+        const recordNoteText = typeof results?.noteText === 'string'
+            ? results.noteText
+            : (typeof results?.realData?.noteText === 'string' ? results.realData.noteText : '');
+        if (recordNoteText) {
+            practiceRecord.noteText = recordNoteText;
+            practiceRecord.realData.noteText = recordNoteText;
         }
         const resolvedScrollY = Number.isFinite(Number(results?.scrollY))
             ? Number(results.scrollY)
@@ -8701,6 +11393,9 @@ window.PracticeRecorder = PracticeRecorder;
     if (global.AppLazyLoader && typeof global.AppLazyLoader.markProvided === "function") {
         global.AppLazyLoader.markProvided([
     "js/app/spellingErrorCollector.js",
+    "js/core/annotationStore.js",
+    "js/services/reviewInsights.js",
+    "js/utils/answerComparisonUtils.js",
     "js/utils/markdownExporter.js",
     "js/components/practiceRecordModal.js",
     "js/components/practiceHistoryEnhancer.js",

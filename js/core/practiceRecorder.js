@@ -467,6 +467,12 @@ class PracticeRecorder {
         const highlights = Array.isArray(payload.highlights)
             ? payload.highlights.slice()
             : (Array.isArray(payload.realData?.highlights) ? payload.realData.highlights.slice() : []);
+        const notes = Array.isArray(payload.notes)
+            ? payload.notes.filter((note) => note && typeof note === 'object').slice()
+            : (Array.isArray(payload.realData?.notes) ? payload.realData.notes.slice() : []);
+        const noteText = typeof payload.noteText === 'string'
+            ? payload.noteText
+            : (typeof payload.realData?.noteText === 'string' ? payload.realData.noteText : '');
         const scrollY = Number.isFinite(Number(payload.scrollY))
             ? Number(payload.scrollY)
             : (Number.isFinite(Number(payload.realData?.scrollY)) ? Number(payload.realData.scrollY) : 0);
@@ -495,6 +501,8 @@ class PracticeRecorder {
                 answerDetails,
                 answerComparison: normalizedComparison,
                 highlights,
+                notes,
+                noteText,
                 scrollY,
                 questionTypeMap: payload.questionTypeMap || payload.realData?.questionTypeMap || {},
                 questionTypePerformance: payload.questionTypePerformance || payload.realData?.questionTypePerformance || {},
@@ -510,6 +518,8 @@ class PracticeRecorder {
                     questionTypeMap: payload.questionTypeMap || payload.realData?.questionTypeMap || {},
                     questionTypePerformance: payload.questionTypePerformance || payload.realData?.questionTypePerformance || {},
                     highlights,
+                    notes,
+                    noteText,
                     scrollY,
                     scoreInfo: Object.assign({}, scoreInfo, { details: answerDetails })
                 })
@@ -1198,6 +1208,20 @@ class PracticeRecorder {
         } else if (Array.isArray(results?.realData?.highlights) && results.realData.highlights.length > 0) {
             practiceRecord.highlights = results.realData.highlights.slice();
             practiceRecord.realData.highlights = results.realData.highlights.slice();
+        }
+        const recordNotes = Array.isArray(results?.notes)
+            ? results.notes.filter((note) => note && typeof note === 'object').slice()
+            : (Array.isArray(results?.realData?.notes) ? results.realData.notes.slice() : []);
+        if (recordNotes.length > 0) {
+            practiceRecord.notes = recordNotes;
+            practiceRecord.realData.notes = recordNotes.slice();
+        }
+        const recordNoteText = typeof results?.noteText === 'string'
+            ? results.noteText
+            : (typeof results?.realData?.noteText === 'string' ? results.realData.noteText : '');
+        if (recordNoteText) {
+            practiceRecord.noteText = recordNoteText;
+            practiceRecord.realData.noteText = recordNoteText;
         }
         const resolvedScrollY = Number.isFinite(Number(results?.scrollY))
             ? Number(results.scrollY)

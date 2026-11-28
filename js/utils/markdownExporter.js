@@ -468,7 +468,36 @@ class MarkdownExporter {
             markdown += `**准确率:** ${metrics.percentage}%\n`;
             markdown += `**用时:** ${record.duration || 0}秒\n`;
         }
-        
+
+        const notes = Array.isArray(record.notes)
+            ? record.notes
+            : (Array.isArray(record.realData?.notes) ? record.realData.notes : []);
+        const noteText = typeof record.noteText === 'string'
+            ? record.noteText
+            : (typeof record.realData?.noteText === 'string' ? record.realData.noteText : '');
+        if (notes.length || noteText) {
+            markdown += '\n#### 我的笔记\n\n';
+            if (noteText) {
+                markdown += `${noteText}\n\n`;
+            }
+            notes.forEach((note) => {
+                if (!note || typeof note !== 'object') {
+                    return;
+                }
+                const label = note.questionLabel
+                    || (note.questionNumber ? `Q${note.questionNumber}` : '整篇');
+                const tags = Array.isArray(note.tags) && note.tags.length ? ` [${note.tags.join(' / ')}]` : '';
+                markdown += `- **${label}**${tags}: ${String(note.content || '').replace(/\n/g, ' ')}\n`;
+                if (note.quote) {
+                    markdown += `  > ${String(note.quote).replace(/\n/g, ' ')}\n`;
+                }
+                if (note.ai && note.ai.analysis) {
+                    markdown += `  - AI 批注：${String(note.ai.analysis).replace(/\n/g, ' ')}\n`;
+                }
+            });
+            markdown += '\n';
+        }
+
         return markdown;
     }
 

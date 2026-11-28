@@ -2804,6 +2804,24 @@
                         : (Array.isArray(entry.realData?.highlights)
                             ? entry.realData.highlights.slice()
                             : (Array.isArray(record.realData?.highlights) ? record.realData.highlights.slice() : [])));
+                const notes = Array.isArray(entry.notes)
+                    ? entry.notes.filter((note) => note && typeof note === 'object').slice()
+                    : (Array.isArray(entry.rawData?.notes)
+                        ? entry.rawData.notes.slice()
+                        : (Array.isArray(entry.realData?.notes)
+                            ? entry.realData.notes.slice()
+                            : (Array.isArray(record.notes)
+                                ? record.notes.slice()
+                                : (Array.isArray(record.realData?.notes) ? record.realData.notes.slice() : []))));
+                const noteText = typeof entry.noteText === 'string'
+                    ? entry.noteText
+                    : (typeof entry.rawData?.noteText === 'string'
+                        ? entry.rawData.noteText
+                        : (typeof entry.realData?.noteText === 'string'
+                            ? entry.realData.noteText
+                            : (typeof record.noteText === 'string'
+                                ? record.noteText
+                                : (typeof record.realData?.noteText === 'string' ? record.realData.noteText : ''))));
                 const scrollY = Number.isFinite(Number(entry.scrollY))
                     ? Number(entry.scrollY)
                     : (Number.isFinite(Number(entry.rawData?.scrollY))
@@ -2836,6 +2854,8 @@
                             ? entryMetadata.markedQuestions.slice()
                             : (Array.isArray(recordMetadata.markedQuestions) ? recordMetadata.markedQuestions.slice() : [])),
                     highlights,
+                    notes,
+                    noteText,
                     scrollY,
                     metadata: mergedMetadata
                 };
@@ -3020,8 +3040,26 @@
         },
 
         async openPracticeRecordReplay(record) {
+            // 同步预开窗口，避免后续 await 之后 trigger 被弹窗拦截。
+            let preopenedWindow = null;
+            try {
+                const features = typeof this.calculateWindowFeatures === 'function'
+                    ? this.calculateWindowFeatures()
+                    : 'width=1200,height=800';
+                preopenedWindow = window.open('about:blank', `review_${Date.now().toString(36)}`, features);
+            } catch (_) {
+                preopenedWindow = null;
+            }
+
+            const closePreopened = () => {
+                if (preopenedWindow && !preopenedWindow.closed) {
+                    try { preopenedWindow.close(); } catch (_) { }
+                }
+            };
+
             const session = this._buildReviewSession(record);
             if (!session) {
+                closePreopened();
                 throw new Error('该练习记录缺少可回放的题目映射');
             }
             const store = this._ensureReviewReplayStore();
@@ -3030,6 +3068,7 @@
             const firstEntry = session.entries[0];
             if (!firstEntry || !firstEntry.examId) {
                 store.delete(session.sessionId);
+                closePreopened();
                 throw new Error('无法解析首题题目标识');
             }
 
@@ -3037,10 +3076,12 @@
                 reviewMode: true,
                 readOnly: true,
                 reviewSessionId: session.sessionId,
-                reviewEntryIndex: 0
+                reviewEntryIndex: 0,
+                reuseWindow: preopenedWindow || null
             });
             if (!openedWindow) {
                 store.delete(session.sessionId);
+                closePreopened();
                 throw new Error('无法打开回顾页面');
             }
             this._bindReviewWindowRef(session.sessionId, openedWindow);
@@ -3957,6 +3998,15 @@
                 const questionTypePerformance = realData?.questionTypePerformance && typeof realData.questionTypePerformance === 'object'
                     ? realData.questionTypePerformance
                     : {};
+                const noteRecords = Array.isArray(realData?.notes)
+                    ? realData.notes.filter((note) => note && typeof note === 'object').slice()
+                    : (Array.isArray(realData?.realData?.notes) ? realData.realData.notes.slice() : []);
+                const noteText = typeof realData?.noteText === 'string'
+                    ? realData.noteText
+                    : (typeof realData?.realData?.noteText === 'string' ? realData.realData.noteText : '');
+                const highlightRecords = Array.isArray(realData?.highlights)
+                    ? realData.highlights.slice()
+                    : (Array.isArray(realData?.realData?.highlights) ? realData.realData.highlights.slice() : []);
 
                 const forceIndividualSave = Boolean(options && options.forceIndividualSave);
                 const suiteSessionId = realData?.suiteSessionId
@@ -4014,6 +4064,9 @@
                         answerComparison,
                         questionTypeMap,
                         questionTypePerformance,
+                        notes: noteRecords,
+                        noteText,
+                        highlights: highlightRecords,
                         answerHistory: realData.answerHistory,
                         interactions: realData.interactions,
                         isRealData: true,
@@ -4028,6 +4081,9 @@
                     answerComparison,
                     questionTypeMap,
                     questionTypePerformance,
+                    notes: noteRecords,
+                    noteText,
+                    highlights: highlightRecords,
                     timestamp: Date.now()
                 };
 

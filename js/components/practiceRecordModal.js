@@ -9,12 +9,23 @@ class PracticeRecordModal {
         this.replayTriggerElement = null;
         this.boundReplayClickHandler = null;
         this.boundReplayKeyHandler = null;
+        this.activeTab = 'answers';
+        this.reviewData = null;
+        this.reviewLoading = false;
+        this.reviewError = null;
+        this.reviewFilter = 'wrong';
 
         window.practiceRecordModal = this;
     }
 
-    show(record) {
+    show(record, options = {}) {
         try {
+            this.initialTab = options && options.tab === 'review' ? 'review' : 'answers';
+            this.activeTab = this.initialTab;
+            this.reviewData = null;
+            this.reviewLoading = false;
+            this.reviewError = null;
+            this.reviewFilter = 'wrong';
             let processedRecord = record;
 
             if (window.DataConsistencyManager) {
@@ -40,6 +51,9 @@ class PracticeRecordModal {
                     this.modalElement.classList.add('show');
                 }
             }, 10);
+            if (this.initialTab === 'review') {
+                this.activateTab('review', this.modalElement);
+            }
         } catch (error) {
             console.error('[PracticeRecordModal] \u663e\u793a\u5931\u8d25:', error);
             if (typeof window.showMessage === 'function') {
@@ -108,33 +122,54 @@ class PracticeRecordModal {
         };
         document.addEventListener('keydown', this.boundEscHandler);
 
+        const tabButtons = Array.from(modal.querySelectorAll('[data-record-tab]'));
+        tabButtons.forEach((button) => {
+            button.addEventListener('click', () => {
+                this.activateTab(button.dataset.recordTab, modal);
+            });
+        });
+
+        const replayAction = modal.querySelector('.record-replay-action');
+        if (replayAction) {
+            replayAction.addEventListener('click', () => {
+                this.launchReplay();
+            });
+        }
+
+        const exportReview = modal.querySelector('.record-review-export');
+        if (exportReview) {
+            exportReview.addEventListener('click', () => {
+                this.exportReview();
+            });
+        }
+
+        const openNotes = modal.querySelector('[data-record-open-notes]');
+        if (openNotes) {
+            openNotes.addEventListener('click', () => {
+                this.hide();
+                const ensure = window.AppEntry && typeof window.AppEntry.ensureMoreToolsGroup === 'function'
+                    ? window.AppEntry.ensureMoreToolsGroup()
+                    : Promise.resolve();
+                Promise.resolve(ensure).then(() => {
+                    if (window.NotesView && typeof window.NotesView.open === 'function') {
+                        window.NotesView.open();
+                    } else if (typeof window.showMessage === 'function') {
+                        window.showMessage('笔记中心尚未就绪，请从「更多」进入。', 'info');
+                    }
+                }).catch((error) => {
+                    console.error('[PracticeRecordModal] 加载笔记中心失败:', error);
+                    if (typeof window.showMessage === 'function') {
+                        window.showMessage('笔记中心加载失败', 'error');
+                    }
+                });
+            });
+        }
+
         const replayTrigger = modal.querySelector('.record-summary-replay-trigger');
         if (replayTrigger) {
             this.replayTriggerElement = replayTrigger;
             const launchReplay = async () => {
-                const replayRecord = this.currentRecord;
-                if (!replayRecord) {
-                    if (typeof window.showMessage === 'function') {
-                        window.showMessage('未找到可回放记录', 'error');
-                    }
-                    return;
-                }
-                if (!window.app || typeof window.app.openPracticeRecordReplay !== 'function') {
-                    if (typeof window.showMessage === 'function') {
-                        window.showMessage('当前版本不支持记录回放', 'error');
-                    }
-                    return;
-                }
-
-                closeModal();
-                try {
-                    await window.app.openPracticeRecordReplay(replayRecord);
-                } catch (error) {
-                    console.error('[PracticeRecordModal] 启动回放失败:', error);
-                    if (typeof window.showMessage === 'function') {
-                        window.showMessage(`无法回放该记录：${error.message || '未知错误'}`, 'error');
-                    }
-                }
+                await this.launchReplay();
             };
 
             this.boundReplayClickHandler = (event) => {
@@ -151,6 +186,297 @@ class PracticeRecordModal {
             replayTrigger.addEventListener('click', this.boundReplayClickHandler);
             replayTrigger.addEventListener('keydown', this.boundReplayKeyHandler);
         }
+    }
+
+    async launchReplay() {
+        const replayRecord = this.currentRecord;
+        if (!replayRecord) {
+            if (typeof window.showMessage === 'function') {
+                window.showMessage('未找到可回放记录', 'error');
+            }
+            return;
+        }
+        if (!window.app || typeof window.app.openPracticeRecordReplay !== 'function') {
+            if (typeof window.showMessage === 'function') {
+                window.showMessage('当前版本不支持记录回放', 'error');
+            }
+            return;
+        }
+        this.hide();
+        try {
+            await window.app.openPracticeRecordReplay(replayRecord);
+        } catch (error) {
+            console.error('[PracticeRecordModal] 启动回放失败:', error);
+            if (typeof window.showMessage === 'function') {
+                window.showMessage(`无法回放该记录：${error.message || '未知错误'}`, 'error');
+            }
+        }
+    }
+
+    activateTab(tabName, modal = this.modalElement) {
+        if (!modal) {
+            return;
+        }
+        const allowed = ['answers', 'review', 'notes'];
+        const target = allowed.indexOf(tabName) >= 0 ? tabName : 'answers';
+        this.activeTab = target;
+        modal.querySelectorAll('[data-record-tab]').forEach((button) => {
+            const active = button.dataset.recordTab === target;
+            button.classList.toggle('active', active);
+            button.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        modal.querySelectorAll('[data-record-pane]').forEach((pane) => {
+            const active = pane.dataset.recordPane === target;
+            pane.classList.toggle('active', active);
+            if (active) {
+                pane.removeAttribute('hidden');
+            } else {
+                pane.setAttribute('hidden', '');
+            }
+        });
+        if (target === 'review' && !this.reviewData && !this.reviewLoading) {
+            this.loadReview(modal);
+        }
+    }
+
+    async loadReview(modal = this.modalElement) {
+        if (!modal) {
+            return;
+        }
+        const pane = modal.querySelector('[data-record-pane="review"]');
+        if (!pane) {
+            return;
+        }
+        if (!window.ReviewInsights || typeof window.ReviewInsights.build !== 'function') {
+            pane.innerHTML = '<div class="record-review-error">错题解析服务未加载，请刷新页面后重试。</div>';
+            return;
+        }
+        this.reviewLoading = true;
+        this.reviewError = null;
+        pane.innerHTML = '<div class="record-review-loading">正在加载错题解析…</div>';
+        try {
+            this.reviewData = await window.ReviewInsights.build(this.currentRecord);
+        } catch (error) {
+            console.error('[PracticeRecordModal] 加载错题解析失败:', error);
+            this.reviewError = error;
+            pane.innerHTML = `<div class="record-review-error">加载错题解析失败：${this.escapeHtml(error.message || '未知错误')}</div>`;
+            this.reviewLoading = false;
+            return;
+        }
+        this.reviewLoading = false;
+        this.renderReviewPane(modal);
+    }
+
+    renderReviewPane(modal = this.modalElement) {
+        if (!modal) {
+            return;
+        }
+        const pane = modal.querySelector('[data-record-pane="review"]');
+        if (!pane || !this.reviewData) {
+            return;
+        }
+        const data = this.reviewData;
+        const wrongTotal = data.wrongEntries.length;
+        const filter = this.reviewFilter;
+        const filters = [
+            { key: 'wrong', label: '错题与未作答', count: wrongTotal },
+            { key: 'unanswered', label: '未作答', count: data.stats.unanswered || 0 },
+            { key: 'all', label: '全部题目', count: data.stats.total || 0 }
+        ];
+        const filterHtml = filters.map((item) => `
+            <button type="button" class="record-review-filter${filter === item.key ? ' active' : ''}" data-review-filter="${item.key}">
+                ${this.escapeHtml(item.label)} <span>${item.count}</span>
+            </button>
+        `).join('');
+        const groupsHtml = data.groups.map((group) => {
+            const entries = group.entries.filter((entry) => this.matchesReviewFilter(entry, filter));
+            if (!entries.length) {
+                return '';
+            }
+            return `
+                <section class="record-review-group">
+                    <h5>${this.escapeHtml(group.title)}${group.hasExplanation ? '' : ' <span class="record-review-note">暂无解析文本</span>'}</h5>
+                    ${entries.map((entry) => this.renderReviewCard(entry)).join('')}
+                </section>
+            `;
+        }).join('');
+        const empty = !groupsHtml;
+        pane.innerHTML = `
+            <div class="record-review-toolbar">
+                <div class="record-review-filters">${filterHtml}</div>
+                <div class="record-review-meta">
+                    ${data.hasAnyExplanation ? '解析已加载' : '该记录暂无可用解析文本'} · 共 ${data.stats.total} 题
+                </div>
+            </div>
+            ${data.noteText ? `<div class="record-review-noteText"><strong>整篇笔记：</strong><div>${this.escapeHtml(data.noteText)}</div></div>` : ''}
+            ${empty ? '<div class="record-review-empty">没有符合条件的题目，试试切换筛选。</div>' : groupsHtml}
+        `;
+        pane.querySelectorAll('[data-review-filter]').forEach((button) => {
+            button.addEventListener('click', () => {
+                this.reviewFilter = button.dataset.reviewFilter;
+                this.renderReviewPane(modal);
+            });
+        });
+    }
+
+    matchesReviewFilter(entry, filter) {
+        if (!entry) {
+            return false;
+        }
+        if (filter === 'all') {
+            return true;
+        }
+        if (filter === 'unanswered') {
+            return !entry.hasUserAnswer;
+        }
+        return entry.isCorrect === false || !entry.hasUserAnswer;
+    }
+
+    renderReviewCard(entry) {
+        const explanation = entry.explanation || null;
+        const verdict = !entry.hasUserAnswer
+            ? '未作答'
+            : (entry.isCorrect === false ? '错题' : (entry.isCorrect === true ? '正确' : '待判定'));
+        const verdictClass = !entry.hasUserAnswer
+            ? 'unanswered'
+            : (entry.isCorrect === false ? 'incorrect' : (entry.isCorrect === true ? 'correct' : 'unknown'));
+        const label = entry.displayNumber || (entry.questionNumber ? `Q${entry.questionNumber}` : '');
+        const user = this.truncateAnswer(entry.userAnswer, 220) || '未作答';
+        const correct = this.truncateAnswer(entry.correctAnswer, 220) || '无';
+        const analysisText = explanation
+            ? (explanation.analysis || explanation.text || '')
+            : '';
+        const translationText = explanation ? explanation.translation : '';
+        return `
+            <article class="record-review-card ${verdictClass}">
+                <header class="record-review-card-head">
+                    <span class="record-review-q">Q${this.escapeHtml(label)}</span>
+                    <span class="record-review-verdict ${verdictClass}">${this.escapeHtml(verdict)}</span>
+                    <span class="record-review-answers">
+                        <span class="record-review-answer"><em>我的</em> ${this.escapeHtml(user)}</span>
+                        <span class="record-review-answer correct"><em>正确</em> ${this.escapeHtml(correct)}</span>
+                    </span>
+                </header>
+                ${analysisText
+                    ? `<div class="record-review-analysis">${this.escapeHtml(analysisText)}</div>`
+                    : '<div class="record-review-analysis record-review-analysis--missing">这道题暂无文本解析，可打开原卷回顾查看定位与上下文。</div>'}
+                ${translationText ? `<details class="record-review-translation"><summary>题目翻译</summary><div>${this.escapeHtml(translationText)}</div></details>` : ''}
+            </article>
+        `;
+    }
+
+    async exportReview() {
+        try {
+            if (!this.reviewData) {
+                if (!window.ReviewInsights) {
+                    throw new Error('错题解析服务未加载');
+                }
+                this.reviewData = await window.ReviewInsights.build(this.currentRecord);
+            }
+            const markdown = window.ReviewInsights.buildMarkdown(this.currentRecord, this.reviewData);
+            const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement('a');
+            anchor.href = url;
+            anchor.download = `review_${this.currentRecord.id || 'record'}_${new Date().toISOString().split('T')[0]}.md`;
+            document.body.appendChild(anchor);
+            anchor.click();
+            document.body.removeChild(anchor);
+            URL.revokeObjectURL(url);
+            if (typeof window.showMessage === 'function') {
+                window.showMessage('错题解析已导出', 'success');
+            }
+        } catch (error) {
+            console.error('[PracticeRecordModal] 导出解析失败:', error);
+            if (typeof window.showMessage === 'function') {
+                window.showMessage(`导出解析失败：${error.message || '未知错误'}`, 'error');
+            }
+        }
+    }
+
+    collectRecordNotes(record) {
+        const notes = [];
+        const sources = [record && record.notes, record && record.realData && record.realData.notes];
+        sources.forEach((list) => {
+            if (!Array.isArray(list)) {
+                return;
+            }
+            list.forEach((note) => {
+                if (note && typeof note === 'object') {
+                    notes.push(note);
+                }
+            });
+        });
+        const examIds = new Set();
+        if (record && record.examId) {
+            examIds.add(String(record.examId));
+        }
+        if (Array.isArray(record && record.suiteEntries)) {
+            record.suiteEntries.forEach((entry) => {
+                if (entry && entry.examId) {
+                    examIds.add(String(entry.examId));
+                }
+            });
+        }
+        try {
+            if (typeof window.getAnnotationStore === 'function') {
+                const store = window.getAnnotationStore();
+                examIds.forEach((examId) => {
+                    store.listNotes({ examId: examId }).forEach((note) => {
+                        notes.push(note);
+                    });
+                });
+            }
+        } catch (error) {
+            console.warn('[PracticeRecordModal] 读取笔记失败:', error);
+        }
+        const seen = new Set();
+        return notes.filter((note) => {
+            const key = String(note.id || `${note.questionNumber || ''}_${note.content || ''}`);
+            if (seen.has(key)) {
+                return false;
+            }
+            seen.add(key);
+            return true;
+        });
+    }
+
+    generateNotesPreview(record) {
+        const notes = this.collectRecordNotes(record);
+        const noteText = typeof record.noteText === 'string'
+            ? record.noteText
+            : (typeof record.realData?.noteText === 'string' ? record.realData.noteText : '');
+        const count = notes.length + (noteText ? 1 : 0);
+        const noteItems = notes.map((note) => {
+            const label = note.questionLabel
+                || (note.questionNumber ? `Q${note.questionNumber}` : '整篇');
+            const tags = Array.isArray(note.tags) ? note.tags : [];
+            const aiAnalysis = note.ai && note.ai.analysis ? note.ai.analysis : '';
+            return `
+                <article class="record-note-item">
+                    <header>
+                        <span class="record-note-q">${this.escapeHtml(label)}</span>
+                        ${tags.map((tag) => `<span class="record-note-tag">${this.escapeHtml(tag)}</span>`).join('')}
+                    </header>
+                    ${note.quote ? `<blockquote>${this.escapeHtml(note.quote)}</blockquote>` : ''}
+                    <div class="record-note-content">${this.escapeHtml(note.content || '')}</div>
+                    ${aiAnalysis ? `<div class="record-note-ai"><strong>AI 批注</strong>${this.escapeHtml(aiAnalysis)}</div>` : ''}
+                </article>
+            `;
+        }).join('');
+        const html = `
+            <div class="record-notes-preview">
+                <div class="record-notes-toolbar">
+                    <h5>我的笔记</h5>
+                    <button type="button" class="btn btn-secondary record-open-notes" data-record-open-notes>
+                        打开笔记中心
+                    </button>
+                </div>
+                ${noteText ? `<div class="record-note-page"><strong>整篇笔记</strong><div>${this.escapeHtml(noteText)}</div></div>` : ''}
+                ${noteItems || (!noteText ? '<div class="record-notes-empty">这次练习还没有笔记。练习页右上角的「笔记」按钮可以边做题边记，并自动出现在这里。</div>' : '')}
+            </div>
+        `;
+        return { html, count };
     }
 
     createModalHtml(record) {
@@ -183,15 +509,26 @@ class PracticeRecordModal {
         }
 
         const answerSection = this.generateAnswerTable(record);
+        const notesPreview = this.generateNotesPreview(record);
+        const noteCount = notesPreview.count;
+        const wrongTotal = incorrectCount + unansweredCount;
 
         return `
             <div id="${this.modalId}" class="modal-overlay">
-                <div class="modal-container">
+                <div class="modal-container practice-record-modal">
                     <div class="modal-header">
-                        <h3 class="modal-title">\u7ec3\u4e60\u8bb0\u5f55\u8be6\u60c5</h3>
-                        <button class="modal-close" aria-label="\u5173\u95ed\u5f39\u7a97">
-                            <i class="fas fa-times"></i>
-                        </button>
+                        <h3 class="modal-title">练习记录详情</h3>
+                        <div class="record-modal-header-actions">
+                            <button class="record-header-btn primary record-replay-action" type="button" aria-label="打开原卷回顾">
+                                <span aria-hidden="true">↗</span> 打开原卷回顾
+                            </button>
+                            <button class="record-header-btn record-review-export" type="button" aria-label="导出错题解析">
+                                导出解析
+                            </button>
+                            <button class="modal-close" aria-label="关闭弹窗">
+                                <i class="fas fa-times"></i>
+                            </button>
+                        </div>
                     </div>
                     <div class="modal-body">
                         <div class="record-summary">
@@ -200,35 +537,54 @@ class PracticeRecordModal {
                             </h4>
                             <div class="record-meta">
                                 <div class="meta-item">
-                                    <span class="meta-label">\u7ec3\u4e60\u65f6\u95f4\uff1a</span>
+                                    <span class="meta-label">练习时间：</span>
                                     <span class="meta-value">${this.escapeHtml(formattedStart)}</span>
                                 </div>
                                 <div class="meta-item">
-                                    <span class="meta-label">\u7528\u65f6\uff1a</span>
+                                    <span class="meta-label">用时：</span>
                                     <span class="meta-value">${this.escapeHtml(formattedDuration)}</span>
                                 </div>
                                 <div class="meta-item">
-                                    <span class="meta-label">\u5f97\u5206\uff1a</span>
+                                    <span class="meta-label">得分：</span>
                                     <span class="meta-value score-highlight">${this.escapeHtml(score)}</span>
                                 </div>
                                 <div class="meta-item">
-                                    <span class="meta-label">\u51c6\u786e\u7387\uff1a</span>
-                                    <span class="meta-value">${accuracyPercent != null ? `${accuracyPercent}%` : '\u672a\u77e5'}</span>
+                                    <span class="meta-label">准确率：</span>
+                                    <span class="meta-value">${accuracyPercent != null ? `${accuracyPercent}%` : '未知'}</span>
                                 </div>
                                 <div class="meta-item">
-                                    <span class="meta-label">\u9519\u9898\u6570\uff1a</span>
+                                    <span class="meta-label">错题数：</span>
                                     <span class="meta-value error-count">${incorrectCount}</span>
                                 </div>
                                 <div class="meta-item">
-                                    <span class="meta-label">\u672a\u4f5c\u7b54\uff1a</span>
+                                    <span class="meta-label">未作答：</span>
                                     <span class="meta-value unanswered-count">${unansweredCount}</span>
                                 </div>
                                 ${multiSuiteInfo}
                             </div>
                         </div>
-                        <div class="answer-details">
-                            <h5>\u7b54\u9898\u8be6\u60c5</h5>
-                            ${answerSection}
+                        <div class="record-tabbar" role="tablist" aria-label="练习记录内容">
+                            <button class="record-tab active" type="button" role="tab" aria-selected="true" data-record-tab="answers">
+                                答题详情
+                            </button>
+                            <button class="record-tab" type="button" role="tab" aria-selected="false" data-record-tab="review">
+                                错题解析 <span class="record-tab-badge" data-record-badge="review">${wrongTotal}</span>
+                            </button>
+                            <button class="record-tab" type="button" role="tab" aria-selected="false" data-record-tab="notes">
+                                我的笔记 <span class="record-tab-badge" data-record-badge="notes">${noteCount}</span>
+                            </button>
+                        </div>
+                        <div class="record-tab-pane active" data-record-pane="answers" role="tabpanel">
+                            <div class="answer-details">
+                                <h5>答题详情</h5>
+                                ${answerSection}
+                            </div>
+                        </div>
+                        <div class="record-tab-pane" data-record-pane="review" role="tabpanel" hidden>
+                            <div class="record-review-loading">正在加载错题解析…</div>
+                        </div>
+                        <div class="record-tab-pane" data-record-pane="notes" role="tabpanel" hidden>
+                            ${notesPreview.html}
                         </div>
                     </div>
                 </div>
@@ -1187,7 +1543,7 @@ class PracticeRecordModal {
 window.practiceRecordModal = new PracticeRecordModal();
 
 if (!window.practiceRecordModal.showById) {
-    window.practiceRecordModal.showById = async function showById(recordId) {
+    window.practiceRecordModal.showById = async function showById(recordId, options) {
         try {
             const normalise = (value) => (value == null ? '' : String(value));
             const targetId = normalise(recordId);
@@ -1200,7 +1556,7 @@ if (!window.practiceRecordModal.showById) {
                 throw new Error('\u8bb0\u5f55\u4e0d\u5b58\u5728');
             }
 
-            this.show(record);
+            this.show(record, options || {});
         } catch (error) {
             console.error('[PracticeRecordModal] showById \u5931\u8d25:', error);
             if (typeof window.showMessage === 'function') {

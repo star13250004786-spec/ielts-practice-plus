@@ -55,3 +55,7 @@ developer/tests/reports/listeningpractice-scan.md
 !developer/tests/e2e/fixtures/睡着过项目组(9.4)\[134篇]/**
 node_modules
 .playwright-mcp/
+# 笔记 AI 文件桥：只保留协议说明，个人笔记与 AI 结果不入库
+/notes/annotations.json
+/notes/ai-context.md
+/notes/ai-review.json

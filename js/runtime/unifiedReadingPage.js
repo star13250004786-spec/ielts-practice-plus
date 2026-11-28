@@ -123,6 +123,20 @@
         keepToolbar: false
     };
 
+    const notesUi = {
+        open: false,
+        tab: 'question',
+        editingId: null,
+        context: null,
+        tags: new Set(),
+        quote: '',
+        search: '',
+        customTagInput: null,
+        hintTimer: null,
+        bound: false,
+        store: null
+    };
+
     function ensurePracticeTimerBridge() {
         if (global[PRACTICE_TIMER_BRIDGE_KEY] && typeof global[PRACTICE_TIMER_BRIDGE_KEY].getSnapshot === 'function') {
             return;
@@ -320,7 +334,15 @@
         const notesPanel = document.getElementById('notes-panel');
         const overlay = document.querySelector('.overlay');
         if (settingsPanel) settingsPanel.style.display = 'none';
-        if (notesPanel) notesPanel.style.display = 'none';
+        if (notesPanel) {
+            notesPanel.style.display = 'none';
+            notesPanel.setAttribute('aria-hidden', 'true');
+        }
+        notesUi.open = false;
+        const toggle = document.getElementById('notes-toggle-btn');
+        if (toggle) {
+            toggle.setAttribute('aria-expanded', 'false');
+        }
         if (overlay) overlay.style.display = 'none';
     }
 
@@ -341,9 +363,7 @@
             }
         });
         noteBtn?.addEventListener('click', () => {
-            closeFloatingPanels();
-            if (notesPanel) notesPanel.style.display = 'flex';
-            if (overlay) overlay.style.display = 'block';
+            openNotesDrawer(getActiveQuestionNoteContext() || { anchorType: 'page' });
         });
         closeNoteBtn?.addEventListener('click', closeFloatingPanels);
         overlay?.addEventListener('click', closeFloatingPanels);
@@ -493,6 +513,18 @@
         });
         toolbar.addEventListener('mousedown', () => {
             interaction.keepToolbar = true;
+            const selection = global.getSelection();
+            if (selection && selection.rangeCount && !selection.isCollapsed) {
+                const range = selection.getRangeAt(0);
+                interaction.lastRange = range.cloneRange();
+                let container = range.commonAncestorContainer;
+                if (container.nodeType === Node.TEXT_NODE) {
+                    container = container.parentElement;
+                }
+                interaction.currentHighlightNode = container instanceof HTMLElement
+                    ? (container.matches('.hl') ? container : container.closest('.hl'))
+                    : null;
+            }
         });
         toolbar.addEventListener('mouseup', () => {
             interaction.keepToolbar = false;
@@ -524,23 +556,35 @@
                 }
             }
 
+            if (!text && interaction.lastRange) {
+                try {
+                    text = String(interaction.lastRange.toString() || '').trim();
+                } catch (_) {
+                    text = '';
+                }
+            }
+
             const toolbar = document.getElementById('selbar');
             if (toolbar) toolbar.style.display = 'none';
             interaction.lastRange = null;
             interaction.currentHighlightNode = null;
 
             if (text) {
-                const noteArea = document.querySelector('#notes-panel textarea');
-                if (noteArea) {
-                    noteArea.value += (noteArea.value ? '\n\n' : '') + '> ' + text + '\n';
-                    noteArea.scrollTop = noteArea.scrollHeight;
-                    noteArea.focus();
-                }
-                closeFloatingPanels();
-                const notesPanel = document.getElementById('notes-panel');
-                const overlay = document.querySelector('.overlay');
-                if (notesPanel) notesPanel.style.display = 'flex';
-                if (overlay) overlay.style.display = 'block';
+                const activeNumber = state.currentActiveQuestionId
+                    ? questionNumberFromId(state.currentActiveQuestionId)
+                    : null;
+                const groupEl = activeNumber ? findQuestionGroupForNumber(activeNumber) : null;
+                notesUi.quote = text;
+                notesUi.editingId = null;
+                openNotesDrawer({
+                    anchorType: 'selection',
+                    questionId: state.currentActiveQuestionId || null,
+                    questionNumber: activeNumber || null,
+                    questionNumbers: activeNumber ? [activeNumber] : [],
+                    questionLabel: activeNumber ? `Q${activeNumber}` : '',
+                    groupTitle: resolveGroupTitle(groupEl),
+                    quote: text
+                });
             }
         });
         document.getElementById('btnUH')?.addEventListener('click', removeSelectionHighlight);
@@ -828,15 +872,746 @@
     }
 
     function getNotesText() {
-        const noteArea = document.querySelector('#notes-panel textarea');
+        const noteArea = document.getElementById('notes-page-input')
+            || document.querySelector('#notes-panel textarea');
         return noteArea ? String(noteArea.value || '') : '';
     }
 
     function setNotesText(value) {
-        const noteArea = document.querySelector('#notes-panel textarea');
+        const noteArea = document.getElementById('notes-page-input')
+            || document.querySelector('#notes-panel textarea');
         if (noteArea) {
             noteArea.value = String(value || '');
         }
+    }
+
+
+    /* ================= Notes & annotations ================= */
+
+    function getNotesStore() {
+        if (notesUi.store) {
+            return notesUi.store;
+        }
+        try {
+            if (typeof global.getAnnotationStore === 'function') {
+                notesUi.store = global.getAnnotationStore();
+                return notesUi.store;
+            }
+            if (typeof global.AnnotationStore === 'function') {
+                notesUi.store = new global.AnnotationStore();
+                return notesUi.store;
+            }
+        } catch (error) {
+            console.warn('[UnifiedReadingPage] 笔记存储初始化失败:', error);
+        }
+        return null;
+    }
+
+    function getActiveNotesExamId() {
+        return String(state.suite?.activeExamId || state.examId || '').trim();
+    }
+
+    function getActiveNotesExamTitle() {
+        const slot = typeof getActiveSuiteSlot === 'function' ? getActiveSuiteSlot() : null;
+        return String(slot?.title || state.dataset?.meta?.title || '').trim();
+    }
+
+    function escapeNotesHtml(value) {
+        return String(value == null ? '' : value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function formatNotesTime(value) {
+        if (!value) {
+            return '';
+        }
+        try {
+            const date = new Date(value);
+            if (Number.isNaN(date.getTime())) {
+                return '';
+            }
+            const pad = (num) => String(num).padStart(2, '0');
+            return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+        } catch (_) {
+            return '';
+        }
+    }
+
+    function resolveQuestionNumbersFromIds(rawIds) {
+        const ids = Array.isArray(rawIds)
+            ? rawIds
+            : String(rawIds || '').split(',');
+        const numbers = [];
+        const seen = new Set();
+        ids.forEach((id) => {
+            const number = questionNumberFromId(String(id || '').trim());
+            if (number && !seen.has(number)) {
+                seen.add(number);
+                numbers.push(number);
+            }
+        });
+        numbers.sort((a, b) => a - b);
+        return numbers;
+    }
+
+    function formatNotesQuestionLabel(numbers) {
+        if (!Array.isArray(numbers) || numbers.length === 0) {
+            return '';
+        }
+        if (numbers.length === 1) {
+            return `Q${numbers[0]}`;
+        }
+        return `Q${numbers[0]}–${numbers[numbers.length - 1]}`;
+    }
+
+    function resolveGroupTitle(groupEl) {
+        if (!groupEl) {
+            return '';
+        }
+        const heading = groupEl.querySelector('h3, h4, h5');
+        const text = heading ? String(heading.textContent || '').trim() : '';
+        return text.replace(/\s+/g, ' ').slice(0, 160);
+    }
+
+    function buildQuestionNoteContext(questionIds, options = {}) {
+        const numbers = resolveQuestionNumbersFromIds(questionIds);
+        const opts = options || {};
+        return {
+            anchorType: 'question',
+            questionId: Array.isArray(questionIds) ? (questionIds[0] || null) : (String(questionIds || '').split(',')[0] || null),
+            questionNumber: numbers.length ? numbers[0] : null,
+            questionNumbers: numbers,
+            questionLabel: formatNotesQuestionLabel(numbers),
+            groupTitle: opts.groupTitle || '',
+            quote: opts.quote || ''
+        };
+    }
+
+    function getActiveQuestionNoteContext() {
+        if (!state.currentActiveQuestionId) {
+            return null;
+        }
+        const column = document.querySelector(`.q-column[data-question-id="${state.currentActiveQuestionId}"]`);
+        const number = questionNumberFromId(state.currentActiveQuestionId);
+        if (!number) {
+            return null;
+        }
+        const groupEl = findQuestionGroupForNumber(number);
+        return {
+            anchorType: 'question',
+            questionId: state.currentActiveQuestionId,
+            questionNumber: number,
+            questionNumbers: [number],
+            questionLabel: `Q${number}`,
+            groupTitle: resolveGroupTitle(groupEl),
+            quote: ''
+        };
+    }
+
+    function findQuestionGroupForNumber(number) {
+        const groups = Array.from(document.querySelectorAll('.unified-group'));
+        for (const group of groups) {
+            const numbers = resolveQuestionNumbersFromIds(group.dataset.questionIds || '');
+            if (numbers.indexOf(number) >= 0) {
+                return group;
+            }
+        }
+        return null;
+    }
+
+    function getNotesForCurrentExam(query) {
+        const store = getNotesStore();
+        const examId = getActiveNotesExamId();
+        if (!store || !examId) {
+            return [];
+        }
+        return store.listNotes({ examId: examId, query: query || '' });
+    }
+
+    function isNotesDrawerOpen() {
+        const panel = document.getElementById('notes-panel');
+        return Boolean(panel && panel.style.display === 'flex');
+    }
+
+    function setNotesTab(tab) {
+        const target = tab === 'page' ? 'page' : 'question';
+        notesUi.tab = target;
+        document.querySelectorAll('[data-notes-tab]').forEach((button) => {
+            const active = button.dataset.notesTab === target;
+            button.classList.toggle('active', active);
+            button.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        document.querySelectorAll('[data-notes-pane]').forEach((pane) => {
+            const active = pane.dataset.notesPane === target;
+            pane.classList.toggle('active', active);
+            if (active) {
+                pane.removeAttribute('hidden');
+            } else {
+                pane.setAttribute('hidden', '');
+            }
+        });
+        if (target === 'page') {
+            const pageInput = document.getElementById('notes-page-input');
+            setTimeout(() => pageInput && pageInput.focus(), 20);
+        }
+    }
+
+    function setNotesHint(message, isError) {
+        const hint = document.getElementById('notes-hint');
+        if (!hint) {
+            return;
+        }
+        hint.textContent = message || '⌘/Ctrl + Enter 保存';
+        hint.style.color = isError ? '#b91c1c' : '';
+        if (notesUi.hintTimer) {
+            global.clearTimeout(notesUi.hintTimer);
+        }
+        if (!isError && message) {
+            notesUi.hintTimer = global.setTimeout(() => {
+                hint.textContent = '⌘/Ctrl + Enter 保存';
+                hint.style.color = '';
+            }, 2200);
+        }
+    }
+
+    function updateNotesComposerTags() {
+        document.querySelectorAll('#notes-tag-row .notes-tag').forEach((button) => {
+            button.classList.toggle('active', notesUi.tags.has(button.dataset.tag));
+        });
+    }
+
+    function applyNotesComposerContext() {
+        const contextEl = document.getElementById('notes-context');
+        if (!contextEl) {
+            return;
+        }
+        const ctx = notesUi.context || { anchorType: 'page' };
+        if (!ctx || ctx.anchorType === 'page') {
+            contextEl.textContent = '整篇笔记 · 自由记录';
+        } else if (ctx.questionLabel) {
+            contextEl.textContent = `${ctx.questionLabel}${ctx.groupTitle ? ` · ${ctx.groupTitle}` : ''}`;
+        } else {
+            contextEl.textContent = '文本摘录';
+        }
+        const quoteRow = document.getElementById('notes-quote-row');
+        const quoteEl = document.getElementById('notes-quote');
+        if (quoteRow && quoteEl) {
+            if (notesUi.quote) {
+                quoteEl.textContent = notesUi.quote;
+                quoteRow.removeAttribute('hidden');
+            } else {
+                quoteEl.textContent = '';
+                quoteRow.setAttribute('hidden', '');
+            }
+        }
+    }
+
+    function resetNotesComposer() {
+        notesUi.editingId = null;
+        notesUi.tags = new Set();
+        notesUi.quote = '';
+        const input = document.getElementById('notes-input');
+        if (input) {
+            input.value = '';
+        }
+        const cancel = document.getElementById('notes-cancel-edit');
+        if (cancel) {
+            cancel.setAttribute('hidden', '');
+        }
+        updateNotesComposerTags();
+        applyNotesComposerContext();
+    }
+
+    function openNotesDrawer(context, options = {}) {
+        const panel = document.getElementById('notes-panel');
+        if (!panel) {
+            return;
+        }
+        const opts = options || {};
+        if (context) {
+            notesUi.context = context;
+        } else if (!notesUi.context) {
+            notesUi.context = getActiveQuestionNoteContext() || { anchorType: 'page' };
+        }
+        if (opts.resetComposer !== false && !notesUi.editingId) {
+            resetNotesComposer();
+            if (notesUi.context && notesUi.context.quote) {
+                notesUi.quote = notesUi.context.quote;
+                applyNotesComposerContext();
+            }
+        } else {
+            applyNotesComposerContext();
+        }
+        notesUi.open = true;
+        panel.style.display = 'flex';
+        panel.setAttribute('aria-hidden', 'false');
+        const overlay = document.querySelector('.overlay');
+        if (overlay) {
+            overlay.style.display = 'block';
+        }
+        const toggle = document.getElementById('notes-toggle-btn');
+        if (toggle) {
+            toggle.setAttribute('aria-expanded', 'true');
+        }
+        setNotesTab(notesUi.tab === 'page' ? 'page' : 'question');
+        renderNotesList();
+        if (!notesUi.bound) {
+            attachNotesUi();
+        }
+        const input = document.getElementById('notes-input');
+        if (input && notesUi.tab === 'question' && opts.focus !== false) {
+            setTimeout(() => input.focus(), 30);
+        }
+    }
+
+    function closeNotesDrawer(options = {}) {
+        const panel = document.getElementById('notes-panel');
+        if (panel) {
+            panel.style.display = 'none';
+            panel.setAttribute('aria-hidden', 'true');
+        }
+        notesUi.open = false;
+        const toggle = document.getElementById('notes-toggle-btn');
+        if (toggle) {
+            toggle.setAttribute('aria-expanded', 'false');
+        }
+        if (!options || options.hideOverlay !== false) {
+            const overlay = document.querySelector('.overlay');
+            if (overlay && (!document.getElementById('settings-panel') || document.getElementById('settings-panel').style.display !== 'block')) {
+                overlay.style.display = 'none';
+            }
+        }
+    }
+
+    function toggleNotesDrawer() {
+        if (isNotesDrawerOpen()) {
+            closeNotesDrawer();
+        } else {
+            openNotesDrawer(getActiveQuestionNoteContext() || { anchorType: 'page' });
+        }
+    }
+
+    function renderNotesList() {
+        const listEl = document.getElementById('notes-list');
+        if (!listEl) {
+            return;
+        }
+        const store = getNotesStore();
+        const examId = getActiveNotesExamId();
+        const allNotes = store && examId ? store.listNotes({ examId: examId }) : [];
+        const query = String(notesUi.search || '').trim().toLowerCase();
+        const notes = query
+            ? allNotes.filter((note) => [
+                note.content,
+                note.quote,
+                note.groupTitle,
+                (note.tags || []).join(' '),
+                note.ai && note.ai.analysis
+            ].join(' ').toLowerCase().indexOf(query) >= 0)
+            : allNotes;
+        const count = allNotes.length;
+        const countEl = document.getElementById('notes-q-count');
+        if (countEl) {
+            countEl.textContent = String(count);
+        }
+        const badge = document.getElementById('notes-count-badge');
+        if (badge) {
+            badge.textContent = String(count);
+        }
+        const subtitle = document.getElementById('notes-subtitle');
+        if (subtitle) {
+            subtitle.textContent = count
+                ? `本篇 ${count} 条笔记 · 保存后自动进入笔记中心`
+                : '边做题边记，保存后自动进入笔记中心';
+        }
+        if (!notes.length) {
+            listEl.innerHTML = `<div class="notes-empty">${query ? '没有匹配的笔记。' : '还没有笔记。点题目卡片右上角的 ✎，或选中原文后点「Note」开始记录。'}</div>`;
+            return;
+        }
+        listEl.innerHTML = notes.map((note) => {
+            const label = note.questionLabel || (note.questionNumber ? `Q${note.questionNumber}` : '整篇');
+            const tags = Array.isArray(note.tags) ? note.tags : [];
+            const aiText = note.ai && note.ai.analysis ? note.ai.analysis : '';
+            return `
+                <article class="note-item${aiText ? ' has-ai' : ''}${notesUi.editingId === note.id ? ' is-editing' : ''}" data-note-id="${escapeNotesHtml(note.id)}">
+                    <div class="note-item-head">
+                        <span class="note-item-q">${escapeNotesHtml(label)}</span>
+                        <span class="note-item-time">${escapeNotesHtml(formatNotesTime(note.updatedAt))}</span>
+                        <div class="note-item-actions">
+                            <button type="button" class="note-item-action" data-note-action="edit" data-note-id="${escapeNotesHtml(note.id)}" title="编辑">✎</button>
+                            <button type="button" class="note-item-action" data-note-action="delete" data-note-id="${escapeNotesHtml(note.id)}" title="删除">🗑</button>
+                        </div>
+                    </div>
+                    ${note.quote ? `<blockquote class="note-item-quote">${escapeNotesHtml(note.quote)}</blockquote>` : ''}
+                    <div class="note-item-content">${escapeNotesHtml(note.content)}</div>
+                    ${tags.length ? `<div class="note-item-tags">${tags.map((tag) => `<span class="note-item-tag">${escapeNotesHtml(tag)}</span>`).join('')}</div>` : ''}
+                    ${aiText ? `<div class="note-item-ai"><strong>AI 批注</strong>${escapeNotesHtml(aiText)}</div>` : ''}
+                </article>
+            `;
+        }).join('');
+    }
+
+    function refreshNotesIndicators() {
+        const store = getNotesStore();
+        const examId = getActiveNotesExamId();
+        const notes = store && examId ? store.listNotes({ examId: examId }) : [];
+        const numbers = new Set();
+        notes.forEach((note) => {
+            if (Array.isArray(note.questionNumbers)) {
+                note.questionNumbers.forEach((number) => numbers.add(Number(number)));
+            }
+            if (note.questionNumber) {
+                numbers.add(Number(note.questionNumber));
+            }
+        });
+        document.querySelectorAll('.q-column[data-question-id]').forEach((column) => {
+            const number = questionNumberFromId(column.dataset.questionId || '');
+            const button = column.querySelector('.q-item');
+            if (button) {
+                button.classList.toggle('has-note', Boolean(number && numbers.has(number)));
+            }
+        });
+        document.querySelectorAll('.unified-group').forEach((group) => {
+            const groupNumbers = resolveQuestionNumbersFromIds(group.dataset.questionIds || '');
+            const trigger = group.querySelector('.notes-group-trigger');
+            if (trigger) {
+                trigger.classList.toggle('has-notes', groupNumbers.some((number) => numbers.has(number)));
+            }
+        });
+        const countEl = document.getElementById('notes-q-count');
+        if (countEl) {
+            countEl.textContent = String(notes.length);
+        }
+        const badge = document.getElementById('notes-count-badge');
+        if (badge) {
+            badge.textContent = String(notes.length);
+        }
+    }
+
+    function enhanceGroupNoteButtons() {
+        document.querySelectorAll('.unified-group').forEach((group) => {
+            if (group.querySelector(':scope > .notes-group-trigger')) {
+                return;
+            }
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'notes-group-trigger';
+            button.textContent = '✎';
+            button.title = '为这组题目记笔记';
+            button.setAttribute('aria-label', '为这组题目记笔记');
+            button.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const ids = String(group.dataset.questionIds || '').split(',').filter(Boolean);
+                const context = buildQuestionNoteContext(ids, {
+                    groupTitle: resolveGroupTitle(group)
+                });
+                notesUi.editingId = null;
+                openNotesDrawer(context);
+            });
+            group.appendChild(button);
+        });
+        refreshNotesIndicators();
+    }
+
+    function collectNotesForExam(examId) {
+        const store = getNotesStore();
+        if (!store || !examId) {
+            return [];
+        }
+        return store.listNotes({ examId: examId }).map((note) => ({
+            id: note.id,
+            examId: note.examId,
+            examTitle: note.examTitle,
+            examType: note.examType,
+            anchorType: note.anchorType,
+            questionId: note.questionId,
+            questionNumber: note.questionNumber,
+            questionNumbers: note.questionNumbers,
+            questionLabel: note.questionLabel,
+            groupTitle: note.groupTitle,
+            quote: note.quote,
+            content: note.content,
+            tags: note.tags,
+            createdAt: note.createdAt,
+            updatedAt: note.updatedAt,
+            ai: note.ai
+        }));
+    }
+
+    function applyReplayNotes(entry) {
+        if (!entry || typeof entry !== 'object') {
+            return;
+        }
+        const store = getNotesStore();
+        const examId = getActiveNotesExamId();
+        if (store && examId && Array.isArray(entry.notes)) {
+            entry.notes.forEach((rawNote) => {
+                if (!rawNote || typeof rawNote !== 'object') {
+                    return;
+                }
+                const noteId = rawNote.id ? String(rawNote.id) : '';
+                if (noteId && store.getNote(noteId)) {
+                    return;
+                }
+                try {
+                    store.upsertNote(Object.assign({}, rawNote, {
+                        examId: rawNote.examId || examId,
+                        examTitle: rawNote.examTitle || getActiveNotesExamTitle()
+                    }));
+                } catch (error) {
+                    console.warn('[UnifiedReadingPage] 恢复笔记失败:', error);
+                }
+            });
+        }
+        if (typeof entry.noteText === 'string') {
+            setNotesText(entry.noteText);
+        }
+        renderNotesList();
+        refreshNotesIndicators();
+    }
+
+    function saveNotesComposer() {
+        const input = document.getElementById('notes-input');
+        const content = input ? String(input.value || '').trim() : '';
+        if (!content) {
+            setNotesHint('先写点内容再保存', true);
+            if (input) {
+                input.focus();
+            }
+            return;
+        }
+        const store = getNotesStore();
+        const examId = getActiveNotesExamId();
+        if (!store || !examId) {
+            setNotesHint('当前题目信息缺失，无法保存笔记', true);
+            return;
+        }
+        const context = notesUi.context || { anchorType: 'page' };
+        try {
+            const saved = store.upsertNote({
+                id: notesUi.editingId || undefined,
+                examId: examId,
+                examTitle: getActiveNotesExamTitle(),
+                examType: 'reading',
+                sessionId: state.sessionId || null,
+                anchorType: context.anchorType || (context.questionNumber ? 'question' : 'page'),
+                questionId: context.questionId || null,
+                questionNumber: context.questionNumber || null,
+                questionNumbers: Array.isArray(context.questionNumbers) ? context.questionNumbers : [],
+                questionLabel: context.questionLabel || '',
+                groupTitle: context.groupTitle || '',
+                quote: notesUi.quote || '',
+                content: content,
+                tags: Array.from(notesUi.tags)
+            });
+            resetNotesComposer();
+            renderNotesList();
+            refreshNotesIndicators();
+            setNotesHint(saved && notesUi.editingId ? '笔记已更新' : '笔记已保存');
+        } catch (error) {
+            console.error('[UnifiedReadingPage] 保存笔记失败:', error);
+            setNotesHint(`保存失败：${error.message || '未知错误'}`, true);
+        }
+    }
+
+    function startEditNote(noteId) {
+        const store = getNotesStore();
+        const note = store && noteId ? store.getNote(noteId) : null;
+        if (!note) {
+            return;
+        }
+        notesUi.editingId = note.id;
+        notesUi.context = {
+            anchorType: note.anchorType,
+            questionId: note.questionId,
+            questionNumber: note.questionNumber,
+            questionNumbers: note.questionNumbers || [],
+            questionLabel: note.questionLabel || (note.questionNumber ? `Q${note.questionNumber}` : ''),
+            groupTitle: note.groupTitle || ''
+        };
+        notesUi.quote = note.quote || '';
+        notesUi.tags = new Set(Array.isArray(note.tags) ? note.tags : []);
+        const input = document.getElementById('notes-input');
+        if (input) {
+            input.value = note.content || '';
+        }
+        const cancel = document.getElementById('notes-cancel-edit');
+        if (cancel) {
+            cancel.removeAttribute('hidden');
+        }
+        updateNotesComposerTags();
+        applyNotesComposerContext();
+        setNotesTab('question');
+        openNotesDrawer(notesUi.context, { resetComposer: false });
+    }
+
+    function deleteNoteById(noteId) {
+        const store = getNotesStore();
+        if (!store || !noteId) {
+            return;
+        }
+        const note = store.getNote(noteId);
+        if (!note) {
+            return;
+        }
+        const confirmed = typeof global.confirm === 'function'
+            ? global.confirm(`删除这条笔记？\n\n${String(note.content || '').slice(0, 120)}`)
+            : true;
+        if (!confirmed) {
+            return;
+        }
+        store.deleteNote(noteId);
+        if (notesUi.editingId === noteId) {
+            resetNotesComposer();
+        }
+        renderNotesList();
+        refreshNotesIndicators();
+        setNotesHint('笔记已删除');
+    }
+
+    function attachNotesUi() {
+        if (notesUi.bound) {
+            return;
+        }
+        notesUi.bound = true;
+        const toggle = document.getElementById('notes-toggle-btn');
+        if (toggle) {
+            toggle.addEventListener('click', (event) => {
+                event.stopPropagation();
+                toggleNotesDrawer();
+            });
+        }
+        const closeBtn = document.getElementById('close-note');
+        if (closeBtn) {
+            closeBtn.addEventListener('click', () => closeNotesDrawer());
+        }
+        document.querySelectorAll('[data-notes-tab]').forEach((button) => {
+            button.addEventListener('click', () => setNotesTab(button.dataset.notesTab));
+        });
+        document.querySelectorAll('#notes-tag-row .notes-tag').forEach((button) => {
+            button.addEventListener('click', () => {
+                const tag = button.dataset.tag;
+                if (!tag) {
+                    return;
+                }
+                if (notesUi.tags.has(tag)) {
+                    notesUi.tags.delete(tag);
+                } else {
+                    notesUi.tags.add(tag);
+                }
+                updateNotesComposerTags();
+            });
+        });
+        const tagAdd = document.getElementById('notes-tag-add');
+        if (tagAdd) {
+            tagAdd.addEventListener('click', () => {
+                if (notesUi.customTagInput) {
+                    notesUi.customTagInput.focus();
+                    return;
+                }
+                const input = document.createElement('input');
+                input.type = 'text';
+                input.className = 'notes-tag-input';
+                input.placeholder = '标签名 ↵';
+                input.maxLength = 24;
+                notesUi.customTagInput = input;
+                tagAdd.parentNode.insertBefore(input, tagAdd.nextSibling);
+                input.focus();
+                const commit = () => {
+                    const value = String(input.value || '').trim().replace(/^#+/, '');
+                    if (value) {
+                        notesUi.tags.add(value.slice(0, 24));
+                        updateNotesComposerTags();
+                    }
+                    input.remove();
+                    notesUi.customTagInput = null;
+                };
+                input.addEventListener('keydown', (event) => {
+                    if (event.key === 'Enter') {
+                        event.preventDefault();
+                        commit();
+                    } else if (event.key === 'Escape') {
+                        input.remove();
+                        notesUi.customTagInput = null;
+                    }
+                });
+                input.addEventListener('blur', commit);
+            });
+        }
+        const form = document.getElementById('notes-form');
+        if (form) {
+            form.addEventListener('submit', (event) => {
+                event.preventDefault();
+                saveNotesComposer();
+            });
+        }
+        const cancelEdit = document.getElementById('notes-cancel-edit');
+        if (cancelEdit) {
+            cancelEdit.addEventListener('click', () => resetNotesComposer());
+        }
+        const quoteClear = document.getElementById('notes-quote-clear');
+        if (quoteClear) {
+            quoteClear.addEventListener('click', () => {
+                notesUi.quote = '';
+                applyNotesComposerContext();
+            });
+        }
+        const search = document.getElementById('notes-search');
+        if (search) {
+            search.addEventListener('input', () => {
+                notesUi.search = search.value;
+                renderNotesList();
+            });
+        }
+        const listEl = document.getElementById('notes-list');
+        if (listEl) {
+            listEl.addEventListener('click', (event) => {
+                const actionButton = event.target.closest('[data-note-action]');
+                if (!actionButton) {
+                    return;
+                }
+                event.preventDefault();
+                const noteId = actionButton.dataset.noteId;
+                if (actionButton.dataset.noteAction === 'edit') {
+                    startEditNote(noteId);
+                } else if (actionButton.dataset.noteAction === 'delete') {
+                    deleteNoteById(noteId);
+                }
+            });
+        }
+        const notesInput = document.getElementById('notes-input');
+        if (notesInput) {
+            notesInput.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                    event.preventDefault();
+                    saveNotesComposer();
+                }
+            });
+        }
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && isNotesDrawerOpen()) {
+                closeNotesDrawer();
+            }
+            if (event.altKey && !event.metaKey && !event.ctrlKey && String(event.key).toLowerCase() === 'n') {
+                event.preventDefault();
+                toggleNotesDrawer();
+            }
+        });
+        const onChange = () => {
+            renderNotesList();
+            refreshNotesIndicators();
+        };
+        global.addEventListener('ielts-annotations-changed', onChange);
+        global.addEventListener('storage', (event) => {
+            if (!event || event.key === null || event.key === 'ielts_annotations_v1') {
+                onChange();
+            }
+        });
     }
 
     function buildEmptyDraft() {
@@ -1066,6 +1841,9 @@
         clearCurrentAnswers();
         applyDraftToDom(slot.draft || buildEmptyDraft());
         setNotesText(slot.draft?.noteText || '');
+        enhanceGroupNoteButtons();
+        refreshNotesIndicators();
+        renderNotesList();
         syncSimulationCtxForActiveSlot();
         state.simulationMode = true;
         state.simulationContextReady = true;
@@ -1364,6 +2142,9 @@
             dom.results.innerHTML = '';
         }
         updateRedesignedSubHeader();
+        enhanceGroupNoteButtons();
+        refreshNotesIndicators();
+        renderNotesList();
     }
 
     function resolveAllowOptionReuse(group) {
@@ -3763,6 +4544,8 @@
         applyHighlights(replayHighlights);
         enhanceReviewHighlights();
         updateNavStatuses(replayResults);
+        enhanceGroupNoteButtons();
+        applyReplayNotes(entry);
         if (data.readOnly !== false) {
             enterSubmittedReadOnlyState('replay-review');
         } else {
@@ -4248,6 +5031,7 @@
             results,
             answers: results.answers || {},
             highlights: collectHighlights(),
+            notes: collectNotesForExam(state.examId),
             noteText: getNotesText(),
             scrollY: global.scrollY || 0,
             elapsed: Math.max(0, Number(timerSnapshot.durationSeconds) || 0),
@@ -4325,6 +5109,7 @@
                 questionTypeMap: results.questionTypeMap || {},
                 questionTypePerformance: results.questionTypePerformance || {},
                 highlights: Array.isArray(draft.highlights) ? draft.highlights.slice() : [],
+                notes: collectNotesForExam(entry.examId),
                 noteText: typeof draft.noteText === 'string' ? draft.noteText : '',
                 scrollY: Number.isFinite(Number(draft.scrollY)) ? Number(draft.scrollY) : 0,
                 updatedAt: Number.isFinite(Number(draft.updatedAt)) ? Number(draft.updatedAt) : Date.now()
@@ -4473,6 +5258,7 @@
             },
             answers: submissionSnapshot.answers || {},
             highlights: Array.isArray(submissionSnapshot.highlights) ? submissionSnapshot.highlights : [],
+            notes: Array.isArray(submissionSnapshot.notes) ? submissionSnapshot.notes : [],
             noteText: typeof submissionSnapshot.noteText === 'string' ? submissionSnapshot.noteText : '',
             scrollY: Number.isFinite(Number(submissionSnapshot.scrollY)) ? Number(submissionSnapshot.scrollY) : 0
         }, state.suite?.inline ? {
@@ -4941,6 +5727,10 @@
 
         attachUnifiedTimer();
         attachUnifiedPanels();
+        attachNotesUi();
+        enhanceGroupNoteButtons();
+        refreshNotesIndicators();
+        renderNotesList();
         attachSelectionHighlightToolbar();
         attachReviewHighlightDictionary();
         attachActionListeners();

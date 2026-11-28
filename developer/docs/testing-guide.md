@@ -60,6 +60,17 @@ python developer/tests/run_all_tests.py --skip-ci
 python developer/tests/run_all_tests.py --skip-e2e
 ```
 
+### 新增：笔记与回顾测试
+
+```bash
+# 单元测试（AnnotationStore / AI 审核 / 文件桥）
+node developer/tests/js/annotationStore.test.js
+
+# E2E（需先启动静态服务器：python3 -m http.server 8123）
+cd developer
+BASE_URL=http://127.0.0.1:8123 npm run test:notes
+```
+
 ### 方法4: 直接运行单个测试脚本
 
 ```bash

@@ -1,0 +1,1010 @@
+/**
+ * 笔记中心（含 AI 文件桥接）
+ *
+ * 功能：
+ * - 浏览 / 搜索 / 编辑 / 删除所有练习笔记；
+ * - 导出笔记为 JSON / Markdown；
+ * - 授权本地 notes 文件夹后，自动写出 annotations.json 与 ai-context.md；
+ * - 读取 AI 写回的 ai-review.json，逐条审核后才写回笔记（零 API Key）。
+ */
+(function initNotesView(global) {
+    'use strict';
+
+    if (global.NotesView) {
+        return;
+    }
+
+    const VIEW_ID = 'notes-view';
+    const FILE_INPUT_ID = 'notes-import-input';
+
+    function escapeHtml(value) {
+        return String(value == null ? '' : value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function formatTime(value) {
+        if (!value) {
+            return '';
+        }
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) {
+            return '';
+        }
+        const pad = (num) => String(num).padStart(2, '0');
+        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    }
+
+    function notify(message, type) {
+        if (typeof global.showMessage === 'function') {
+            global.showMessage(message, type || 'info');
+        } else {
+            console.log(`[NotesView] ${message}`);
+        }
+    }
+
+    function downloadText(filename, content, mime) {
+        const blob = new Blob([content], { type: mime || 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        document.body.removeChild(anchor);
+        URL.revokeObjectURL(url);
+    }
+
+    function getExamIndex() {
+        try {
+            if (typeof global.getReadingExamIndex === 'function') {
+                const list = global.getReadingExamIndex();
+                if (Array.isArray(list) && list.length) {
+                    return list;
+                }
+            }
+            if (Array.isArray(global.examIndex) && global.examIndex.length) {
+                return global.examIndex;
+            }
+            if (Array.isArray(global.readingExamIndex) && global.readingExamIndex.length) {
+                return global.readingExamIndex;
+            }
+        } catch (error) {
+            console.warn('[NotesView] 读取题库索引失败:', error);
+        }
+        return [];
+    }
+
+    class NotesView {
+        constructor() {
+            this.root = null;
+            this.store = null;
+            this.mounted = false;
+            this.filter = {
+                query: '',
+                examId: 'all',
+                tag: 'all'
+            };
+            this.selectedNoteId = null;
+            this.editor = {
+                id: null,
+                examId: '',
+                questionNumber: '',
+                quote: '',
+                content: '',
+                tags: ''
+            };
+            this.aiStatus = {
+                supported: false,
+                connected: false,
+                permission: 'unknown',
+                message: '',
+                busy: false,
+                lastSync: ''
+            };
+            this.bound = false;
+        }
+
+        getStore() {
+            if (this.store) {
+                return this.store;
+            }
+            try {
+                if (typeof global.getAnnotationStore === 'function') {
+                    this.store = global.getAnnotationStore();
+                } else if (typeof global.AnnotationStore === 'function') {
+                    this.store = new global.AnnotationStore();
+                }
+            } catch (error) {
+                console.warn('[NotesView] 笔记存储初始化失败:', error);
+            }
+            return this.store;
+        }
+
+        mount() {
+            const host = document.getElementById(VIEW_ID);
+            if (!host) {
+                console.warn('[NotesView] 未找到 #notes-view');
+                return this;
+            }
+            this.root = host;
+            host.removeAttribute('hidden');
+            const moreNav = document.querySelector('.nav-btn[data-view="more"]');
+            if (moreNav) {
+                document.querySelectorAll('.nav-btn').forEach((btn) => btn.classList.remove('active'));
+                moreNav.classList.add('active');
+            }
+            if (!this.mounted) {
+                host.innerHTML = this.renderShell();
+                this.mounted = true;
+                this.bindEvents();
+            }
+            this.render();
+            this.refreshDirectoryStatus();
+            return this;
+        }
+
+        open() {
+            const ensure = global.AppEntry && typeof global.AppEntry.ensureMoreToolsGroup === 'function'
+                ? global.AppEntry.ensureMoreToolsGroup()
+                : Promise.resolve();
+            return Promise.resolve(ensure)
+                .catch((error) => {
+                    console.warn('[NotesView] 加载笔记中心模块失败:', error);
+                })
+                .then(() => {
+                    const host = document.getElementById(VIEW_ID);
+                    if (host) {
+                        host.removeAttribute('hidden');
+                    }
+                    if (global.app && typeof global.app.navigateToView === 'function') {
+                        global.app.navigateToView('notes');
+                    } else if (host) {
+                        document.querySelectorAll('.view').forEach((view) => view.classList.remove('active'));
+                        host.classList.add('active');
+                    }
+                    const moreBtn = document.querySelector('.nav-btn[data-view="more"]');
+                    if (moreBtn) {
+                        document.querySelectorAll('.nav-btn').forEach((btn) => btn.classList.remove('active'));
+                        moreBtn.classList.add('active');
+                    }
+                    this.mount();
+                });
+        }
+
+        renderShell() {
+            return `
+                <div class="notes-center" data-notes-root>
+                    <header class="notes-center-header">
+                        <div class="notes-center-heading">
+                            <h2>📓 笔记与 AI 分析</h2>
+                            <p>做题时随手记，复习时集中看。AI 通过本地文件读取笔记，分析结果需要你逐条确认才会写回。</p>
+                        </div>
+                        <div class="notes-center-header-actions">
+                            <button type="button" class="notes-center-btn primary" data-notes-action="new">
+                                + 新建笔记
+                            </button>
+                            <button type="button" class="notes-center-btn" data-notes-action="export-all">
+                                导出 JSON
+                            </button>
+                            <button type="button" class="notes-center-btn" data-notes-action="import-file">
+                                导入
+                            </button>
+                        </div>
+                    </header>
+                    <div class="notes-center-stats" data-notes-role="stats"></div>
+                    <div class="notes-center-layout">
+                        <aside class="notes-list-panel">
+                            <div class="notes-list-toolbar">
+                                <input type="search" data-notes-role="search" placeholder="搜索笔记内容、题号或标签" aria-label="搜索笔记" />
+                                <div class="notes-list-filters">
+                                    <select data-notes-role="exam-filter" aria-label="按题目筛选">
+                                        <option value="all">全部题目</option>
+                                    </select>
+                                    <select data-notes-role="tag-filter" aria-label="按标签筛选">
+                                        <option value="all">全部标签</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="notes-list" data-notes-role="list"></div>
+                        </aside>
+                        <section class="notes-editor-panel" data-notes-role="editor"></section>
+                    </div>
+                    <section class="notes-ai-panel">
+                        <header class="notes-ai-header">
+                            <div>
+                                <h3>🤖 AI 文件桥接</h3>
+                                <p>零 API：不填 Key、不联网。AI 读取 <code>annotations.json</code> / <code>ai-context.md</code>，把分析写入 <code>ai-review.json</code>，你确认后才会写回。</p>
+                            </div>
+                            <span class="notes-ai-badge" data-notes-role="ai-badge">未连接</span>
+                        </header>
+                        <div class="notes-ai-status" data-notes-role="ai-status"></div>
+                        <div class="notes-ai-actions">
+                            <button type="button" class="notes-center-btn primary" data-notes-action="connect-dir">
+                                授权笔记文件夹
+                            </button>
+                            <button type="button" class="notes-center-btn" data-notes-action="sync-dir">
+                                同步到文件夹
+                            </button>
+                            <button type="button" class="notes-center-btn" data-notes-action="read-ai">
+                                读取 AI 结果
+                            </button>
+                            <button type="button" class="notes-center-btn" data-notes-action="import-ai">
+                                导入 AI 结果
+                            </button>
+                            <button type="button" class="notes-center-btn" data-notes-action="copy-prompt">
+                                复制 AI 提示词
+                            </button>
+                            <button type="button" class="notes-center-btn" data-notes-action="download-context">
+                                下载 AI 上下文
+                            </button>
+                            <button type="button" class="notes-center-btn danger" data-notes-action="clear-all">
+                                清空笔记
+                            </button>
+                        </div>
+                        <div class="notes-ai-inbox" data-notes-role="ai-inbox"></div>
+                    </section>
+                    <input type="file" id="${FILE_INPUT_ID}" accept="application/json,.json" hidden />
+                </div>
+            `;
+        }
+
+        bindEvents() {
+            if (this.bound || !this.root) {
+                return;
+            }
+            this.bound = true;
+            this.root.addEventListener('click', (event) => {
+                const actionButton = event.target.closest('[data-notes-action]');
+                if (actionButton) {
+                    event.preventDefault();
+                    this.handleAction(actionButton.dataset.notesAction, actionButton);
+                    return;
+                }
+                const noteItem = event.target.closest('[data-note-row]');
+                if (noteItem) {
+                    event.preventDefault();
+                    this.selectNote(noteItem.dataset.noteRow);
+                }
+            });
+            this.root.addEventListener('input', (event) => {
+                const role = event.target.dataset.notesRole;
+                if (role === 'search') {
+                    this.filter.query = event.target.value;
+                    this.renderList();
+                }
+            });
+            this.root.addEventListener('change', (event) => {
+                const role = event.target.dataset.notesRole;
+                if (role === 'exam-filter') {
+                    this.filter.examId = event.target.value;
+                    this.renderList();
+                } else if (role === 'tag-filter') {
+                    this.filter.tag = event.target.value;
+                    this.renderList();
+                }
+            });
+            this.root.addEventListener('submit', (event) => {
+                if (event.target.matches('[data-notes-form="editor"]')) {
+                    event.preventDefault();
+                    this.saveEditor();
+                }
+            });
+            this.root.addEventListener('keydown', (event) => {
+                if (event.target.matches('[data-notes-role="editor-content"]')
+                    && event.key === 'Enter'
+                    && (event.metaKey || event.ctrlKey)) {
+                    event.preventDefault();
+                    this.saveEditor();
+                }
+            });
+            const fileInput = document.getElementById(FILE_INPUT_ID);
+            if (fileInput) {
+                fileInput.addEventListener('change', () => {
+                    const file = fileInput.files && fileInput.files[0];
+                    fileInput.value = '';
+                    if (!file) {
+                        return;
+                    }
+                    this.handleImportFile(file);
+                });
+            }
+            const refresh = () => {
+                if (this.mounted) {
+                    this.render();
+                }
+            };
+            global.addEventListener('ielts-annotations-changed', () => {
+                refresh();
+                if (this.aiStatus.connected && this.aiStatus.permission === 'granted') {
+                    if (this.autoSyncTimer) {
+                        global.clearTimeout(this.autoSyncTimer);
+                    }
+                    this.autoSyncTimer = global.setTimeout(() => {
+                        this.getStore().syncToDirectory().then(() => {
+                            this.aiStatus.lastSync = new Date().toISOString();
+                            this.renderAiStatus('笔记已自动同步到文件夹。', 'success');
+                        }).catch((error) => {
+                            this.renderAiStatus(`自动同步失败：${error.message || '未知错误'}`, 'error');
+                        });
+                    }, 900);
+                }
+            });
+            global.addEventListener('storage', (event) => {
+                if (!event || event.key === null || event.key === 'ielts_annotations_v1') {
+                    refresh();
+                }
+            });
+            global.addEventListener('examIndexLoaded', () => {
+                if (this.mounted) {
+                    this.render();
+                }
+            });
+        }
+
+        handleAction(action) {
+            switch (action) {
+                case 'new':
+                    this.startNewNote();
+                    break;
+                case 'export-all':
+                    this.exportAll();
+                    break;
+                case 'import-file':
+                    document.getElementById(FILE_INPUT_ID)?.click();
+                    break;
+                case 'connect-dir':
+                    this.connectDirectory();
+                    break;
+                case 'sync-dir':
+                    this.syncDirectory();
+                    break;
+                case 'read-ai':
+                    this.readAiReview();
+                    break;
+                case 'import-ai':
+                    this.promptImportAi();
+                    break;
+                case 'copy-prompt':
+                    this.copyPrompt();
+                    break;
+                case 'download-context':
+                    this.downloadContext();
+                    break;
+                case 'clear-all':
+                    this.clearAll();
+                    break;
+                case 'save-note':
+                    this.saveEditor();
+                    break;
+                case 'delete-note':
+                    this.deleteSelected();
+                    break;
+                case 'download-current':
+                    this.downloadCurrent();
+                    break;
+                case 'accept-all':
+                    this.acceptAllAi();
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        render() {
+            if (!this.root) {
+                return;
+            }
+            const store = this.getStore();
+            if (!store) {
+                this.root.innerHTML = '<div class="notes-center-empty">笔记存储不可用，请检查浏览器本地存储权限。</div>';
+                return;
+            }
+            this.renderStats();
+            this.renderList();
+            this.renderEditor();
+            this.renderAiInbox();
+        }
+
+        renderStats() {
+            const el = this.root.querySelector('[data-notes-role="stats"]');
+            if (!el) {
+                return;
+            }
+            const stats = this.getStore().getStats();
+            const cards = [
+                { label: '笔记总数', value: stats.total, hint: '做题时随手记录' },
+                { label: '关联题目', value: stats.examCount, hint: '按篇统计' },
+                { label: '题目笔记', value: stats.questionNotes, hint: '带题号的笔记' },
+                { label: '已获 AI 批注', value: stats.analyzed, hint: '需你确认写回' },
+                { label: '待审核建议', value: stats.pendingSuggestions, hint: 'AI 写回前的缓冲' }
+            ];
+            el.innerHTML = cards.map((card) => `
+                <div class="notes-stat-card">
+                    <span class="notes-stat-label">${escapeHtml(card.label)}</span>
+                    <strong class="notes-stat-value">${escapeHtml(String(card.value))}</strong>
+                    <span class="notes-stat-hint">${escapeHtml(card.hint)}</span>
+                </div>
+            `).join('');
+        }
+
+        getExamOptions() {
+            const store = this.getStore();
+            const state = store.load();
+            const map = new Map();
+            state.notes.forEach((note) => {
+                if (note.examId) {
+                    map.set(note.examId, note.examTitle || note.examId);
+                }
+            });
+            getExamIndex().forEach((exam) => {
+                const id = exam && (exam.id || exam.examId);
+                if (id && !map.has(String(id))) {
+                    map.set(String(id), exam.title || String(id));
+                }
+            });
+            return Array.from(map.entries());
+        }
+
+        renderList() {
+            const listEl = this.root.querySelector('[data-notes-role="list"]');
+            const examFilter = this.root.querySelector('[data-notes-role="exam-filter"]');
+            const tagFilter = this.root.querySelector('[data-notes-role="tag-filter"]');
+            if (!listEl) {
+                return;
+            }
+            const store = this.getStore();
+            const state = store.load();
+            const exams = this.getExamOptions();
+            const tags = new Set();
+            state.notes.forEach((note) => (note.tags || []).forEach((tag) => tags.add(tag)));
+
+            if (examFilter) {
+                const current = this.filter.examId;
+                examFilter.innerHTML = '<option value="all">全部题目</option>'
+                    + exams.map(([id, title]) => `<option value="${escapeHtml(id)}">${escapeHtml(title)}</option>`).join('');
+                examFilter.value = current;
+            }
+            if (tagFilter) {
+                const current = this.filter.tag;
+                tagFilter.innerHTML = '<option value="all">全部标签</option>'
+                    + Array.from(tags).sort().map((tag) => `<option value="${escapeHtml(tag)}">${escapeHtml(tag)}</option>`).join('');
+                tagFilter.value = current;
+            }
+
+            const notes = store.listNotes({
+                query: this.filter.query,
+                examId: this.filter.examId === 'all' ? '' : this.filter.examId,
+                tag: this.filter.tag === 'all' ? '' : this.filter.tag
+            });
+            if (!notes.length) {
+                listEl.innerHTML = '<div class="notes-center-empty">还没有笔记。练习页右上角的「笔记」按钮，或上面的「+ 新建笔记」都可以开始。</div>';
+                return;
+            }
+            listEl.innerHTML = notes.map((note) => {
+                const label = note.questionLabel || (note.questionNumber ? `Q${note.questionNumber}` : '整篇');
+                const active = this.selectedNoteId === note.id ? ' active' : '';
+                const tagsHtml = (note.tags || []).slice(0, 4).map((tag) => `<span class="notes-list-tag">${escapeHtml(tag)}</span>`).join('');
+                const aiDot = note.ai && note.ai.analysis ? '<span class="notes-list-ai-dot" title="有 AI 批注"></span>' : '';
+                return `
+                    <article class="notes-list-item${active}" data-note-row="${escapeHtml(note.id)}" role="button" tabindex="0">
+                        <div class="notes-list-item-head">
+                            <span class="notes-list-q">${escapeHtml(label)}</span>
+                            ${aiDot}
+                            <span class="notes-list-time">${escapeHtml(formatTime(note.updatedAt))}</span>
+                        </div>
+                        <div class="notes-list-exam">${escapeHtml(note.examTitle || note.examId)}</div>
+                        <div class="notes-list-preview">${escapeHtml(String(note.content || '').slice(0, 120))}</div>
+                        ${tagsHtml ? `<div class="notes-list-tags">${tagsHtml}</div>` : ''}
+                    </article>
+                `;
+            }).join('');
+        }
+
+        renderEditor() {
+            const editorEl = this.root.querySelector('[data-notes-role="editor"]');
+            if (!editorEl) {
+                return;
+            }
+            const store = this.getStore();
+            const note = this.editor.id ? store.getNote(this.editor.id) : null;
+            if (this.editor.id && !note) {
+                this.editor = { id: null, examId: '', questionNumber: '', quote: '', content: '', tags: '' };
+            }
+            const exams = this.getExamOptions();
+            const selectedExam = this.editor.examId || (exams[0] ? exams[0][0] : '');
+            const examOptions = exams.map(([id, title]) => (
+                `<option value="${escapeHtml(id)}"${id === selectedExam ? ' selected' : ''}>${escapeHtml(title)}</option>`
+            )).join('');
+            const isEditing = Boolean(this.editor.id && note);
+            const aiAnalysis = note && note.ai && note.ai.analysis ? note.ai.analysis : '';
+            editorEl.innerHTML = `
+                <form class="notes-editor" data-notes-form="editor">
+                    <div class="notes-editor-head">
+                        <h3>${isEditing ? '编辑笔记' : '新建笔记'}</h3>
+                        <span class="notes-editor-tip">⌘/Ctrl + Enter 保存</span>
+                    </div>
+                    <label class="notes-field">
+                        <span>题目</span>
+                        <select data-notes-role="editor-exam" required>
+                            ${examOptions || '<option value="">暂无可用题目</option>'}
+                        </select>
+                    </label>
+                    <div class="notes-field-row">
+                        <label class="notes-field">
+                            <span>题号（可选）</span>
+                            <input type="number" min="1" step="1" data-notes-role="editor-question" value="${escapeHtml(this.editor.questionNumber)}" placeholder="例如 5" />
+                        </label>
+                        <label class="notes-field">
+                            <span>标签（逗号分隔）</span>
+                            <input type="text" data-notes-role="editor-tags" value="${escapeHtml(this.editor.tags)}" placeholder="同义替换, 定位" />
+                        </label>
+                    </div>
+                    <label class="notes-field">
+                        <span>摘录（可选）</span>
+                        <input type="text" data-notes-role="editor-quote" value="${escapeHtml(this.editor.quote)}" placeholder="原文或题干摘录" />
+                    </label>
+                    <label class="notes-field">
+                        <span>笔记内容</span>
+                        <textarea data-notes-role="editor-content" rows="10" placeholder="记录你的解题思路、同义替换、定位句、易错点…">${escapeHtml(this.editor.content)}</textarea>
+                    </label>
+                    ${aiAnalysis ? `
+                        <div class="notes-editor-ai">
+                            <strong>AI 批注</strong>
+                            <div>${escapeHtml(aiAnalysis)}</div>
+                        </div>
+                    ` : ''}
+                    <div class="notes-editor-actions">
+                        ${isEditing ? '<button type="button" class="notes-center-btn danger" data-notes-action="delete-note">删除</button>' : ''}
+                        ${isEditing ? '<button type="button" class="notes-center-btn" data-notes-action="download-current">下载本条</button>' : ''}
+                        <span class="notes-editor-spacer"></span>
+                        <button type="submit" class="notes-center-btn primary">保存笔记</button>
+                    </div>
+                </form>
+            `;
+        }
+
+        captureEditorFromDom() {
+            const examEl = this.root.querySelector('[data-notes-role="editor-exam"]');
+            const questionEl = this.root.querySelector('[data-notes-role="editor-question"]');
+            const quoteEl = this.root.querySelector('[data-notes-role="editor-quote"]');
+            const contentEl = this.root.querySelector('[data-notes-role="editor-content"]');
+            const tagsEl = this.root.querySelector('[data-notes-role="editor-tags"]');
+            this.editor.examId = examEl ? examEl.value : this.editor.examId;
+            this.editor.questionNumber = questionEl ? questionEl.value : this.editor.questionNumber;
+            this.editor.quote = quoteEl ? quoteEl.value : this.editor.quote;
+            this.editor.content = contentEl ? contentEl.value : this.editor.content;
+            this.editor.tags = tagsEl ? tagsEl.value : this.editor.tags;
+        }
+
+        startNewNote(preset) {
+            const exams = this.getExamOptions();
+            const selectedExam = preset && preset.examId
+                ? preset.examId
+                : (exams[0] ? exams[0][0] : '');
+            const examTitle = (exams.find(([id]) => id === selectedExam) || [])[1] || selectedExam;
+            this.selectedNoteId = null;
+            this.editor = {
+                id: null,
+                examId: selectedExam,
+                examTitle: examTitle,
+                questionNumber: preset && preset.questionNumber ? String(preset.questionNumber) : '',
+                quote: preset && preset.quote ? preset.quote : '',
+                content: '',
+                tags: ''
+            };
+            this.renderList();
+            this.renderEditor();
+            const contentEl = this.root.querySelector('[data-notes-role="editor-content"]');
+            if (contentEl) {
+                contentEl.focus();
+            }
+        }
+
+        selectNote(noteId) {
+            const store = this.getStore();
+            const note = store.getNote(noteId);
+            if (!note) {
+                return;
+            }
+            this.selectedNoteId = note.id;
+            this.editor = {
+                id: note.id,
+                examId: note.examId,
+                examTitle: note.examTitle,
+                questionNumber: note.questionNumber ? String(note.questionNumber) : '',
+                quote: note.quote || '',
+                content: note.content || '',
+                tags: (note.tags || []).join(', ')
+            };
+            this.renderList();
+            this.renderEditor();
+        }
+
+        saveEditor() {
+            this.captureEditorFromDom();
+            const content = String(this.editor.content || '').trim();
+            if (!content) {
+                notify('笔记内容不能为空', 'warning');
+                return;
+            }
+            if (!this.editor.examId) {
+                notify('请先选择题目', 'warning');
+                return;
+            }
+            const examTitle = (this.getExamOptions().find(([id]) => id === this.editor.examId) || [])[1] || this.editor.examId;
+            const questionNumber = Number(this.editor.questionNumber) || null;
+            try {
+                const saved = this.getStore().upsertNote({
+                    id: this.editor.id || undefined,
+                    examId: this.editor.examId,
+                    examTitle,
+                    examType: 'reading',
+                    anchorType: questionNumber ? 'question' : 'page',
+                    questionNumber,
+                    questionNumbers: questionNumber ? [questionNumber] : [],
+                    questionLabel: questionNumber ? `Q${questionNumber}` : '',
+                    quote: this.editor.quote,
+                    content,
+                    tags: this.editor.tags
+                });
+                this.editor.id = saved ? saved.id : this.editor.id;
+                this.selectedNoteId = this.editor.id;
+                this.render();
+                notify('笔记已保存', 'success');
+            } catch (error) {
+                console.error('[NotesView] 保存失败:', error);
+                notify(`保存失败：${error.message || '未知错误'}`, 'error');
+            }
+        }
+
+        deleteSelected() {
+            const noteId = this.editor.id;
+            if (!noteId) {
+                return;
+            }
+            const confirmed = typeof global.confirm === 'function'
+                ? global.confirm('确定删除这条笔记？此操作不可撤销。')
+                : true;
+            if (!confirmed) {
+                return;
+            }
+            this.getStore().deleteNote(noteId);
+            this.selectedNoteId = null;
+            this.editor = { id: null, examId: this.editor.examId, questionNumber: '', quote: '', content: '', tags: '' };
+            this.render();
+            notify('笔记已删除', 'success');
+        }
+
+        exportAll() {
+            const payload = this.getStore().exportPayload();
+            downloadText(
+                `ielts-notes-${new Date().toISOString().split('T')[0]}.json`,
+                JSON.stringify(payload, null, 2),
+                'application/json'
+            );
+            notify('笔记已导出（JSON）', 'success');
+        }
+
+        downloadCurrent() {
+            const store = this.getStore();
+            const note = this.editor.id ? store.getNote(this.editor.id) : null;
+            if (!note) {
+                return;
+            }
+            downloadText(
+                `note-${note.id}.md`,
+                [
+                    `# ${note.examTitle || note.examId} ${note.questionLabel || ''}`,
+                    '',
+                    note.quote ? `> ${note.quote}` : '',
+                    '',
+                    note.content,
+                    '',
+                    note.ai && note.ai.analysis ? `## AI 批注\n\n${note.ai.analysis}` : ''
+                ].join('\n'),
+                'text/markdown;charset=utf-8'
+            );
+        }
+
+        clearAll() {
+            const stats = this.getStore().getStats();
+            if (!stats.total) {
+                notify('当前没有笔记', 'info');
+                return;
+            }
+            const confirmed = typeof global.confirm === 'function'
+                ? global.confirm(`确定清空全部 ${stats.total} 条笔记？建议先导出备份。`)
+                : true;
+            if (!confirmed) {
+                return;
+            }
+            this.getStore().clearNotes();
+            this.selectedNoteId = null;
+            this.editor = { id: null, examId: '', questionNumber: '', quote: '', content: '', tags: '' };
+            this.render();
+            notify('笔记已清空', 'success');
+        }
+
+        /* ---------------- AI bridge ---------------- */
+
+        refreshDirectoryStatus() {
+            const store = this.getStore();
+            if (!store) {
+                return;
+            }
+            this.aiStatus.supported = store.isFileSystemSupported();
+            if (store.dirHandle) {
+                this.aiStatus.connected = true;
+            }
+            store.restoreDirectory().then((handle) => {
+                this.aiStatus.connected = Boolean(handle);
+                if (handle) {
+                    this.updatePermission(handle);
+                } else {
+                    this.renderAiStatus();
+                }
+            }).catch(() => this.renderAiStatus());
+            this.renderAiStatus();
+        }
+
+        updatePermission(handle) {
+            if (!handle || typeof handle.queryPermission !== 'function') {
+                this.aiStatus.permission = 'unknown';
+                this.renderAiStatus();
+                return;
+            }
+            handle.queryPermission({ mode: 'readwrite' })
+                .then((state) => {
+                    this.aiStatus.permission = state || 'unknown';
+                    this.renderAiStatus();
+                })
+                .catch(() => this.renderAiStatus());
+        }
+
+        renderAiStatus(message, type) {
+            const statusEl = this.root.querySelector('[data-notes-role="ai-status"]');
+            const badgeEl = this.root.querySelector('[data-notes-role="ai-badge"]');
+            if (!statusEl || !badgeEl) {
+                return;
+            }
+            const supported = this.aiStatus.supported;
+            const connected = this.aiStatus.connected;
+            const permission = this.aiStatus.permission;
+            badgeEl.textContent = !supported ? '浏览器不支持' : (connected ? (permission === 'granted' ? '已授权' : '待重新授权') : '未连接');
+            badgeEl.className = `notes-ai-badge ${connected && permission === 'granted' ? 'connected' : ''}`;
+            const info = this.getStore().getStorageInfo();
+            const protocolHint = global.location && global.location.protocol === 'file:'
+                ? '（当前以 file:// 运行，部分浏览器不允许文件夹授权；可改用「导出 JSON / 导入 AI 结果」）'
+                : '';
+            statusEl.innerHTML = `
+                <div class="notes-ai-status-row">
+                    <span class="notes-ai-dot ${connected ? 'on' : ''}"></span>
+                    <span>${connected
+                        ? `已连接文件夹${permission === 'granted' ? '（读写权限已授予）' : '（需要再次确认权限）'}`
+                        : (supported ? `尚未连接本地文件夹${protocolHint}` : '当前浏览器不支持文件夹授权，请使用 Chrome/Edge')}</span>
+                </div>
+                <div class="notes-ai-status-row muted">
+                    <span>本地笔记：${escapeHtml(String(info.size))} 字符 · 键名 ${escapeHtml(info.key)}</span>
+                </div>
+                ${message ? `<div class="notes-ai-status-message ${type || ''}">${escapeHtml(message)}</div>` : ''}
+            `;
+        }
+
+        async connectDirectory() {
+            const store = this.getStore();
+            if (!store) {
+                return;
+            }
+            try {
+                this.renderAiStatus('正在请求文件夹授权…');
+                await store.connectDirectory();
+                this.aiStatus.supported = true;
+                this.aiStatus.connected = true;
+                this.aiStatus.permission = 'granted';
+                this.aiStatus.lastSync = new Date().toISOString();
+                await store.syncToDirectory();
+                this.renderAiStatus('授权成功，已写出 annotations.json 与 ai-context.md。现在可以让 AI 读取该文件夹并生成 ai-review.json。', 'success');
+                notify('笔记文件夹已连接', 'success');
+            } catch (error) {
+                console.error('[NotesView] 授权文件夹失败:', error);
+                this.renderAiStatus(`授权失败：${error.message || '未知错误'}`, 'error');
+                notify(`授权失败：${error.message || '未知错误'}`, 'error');
+            }
+        }
+
+        async syncDirectory() {
+            const store = this.getStore();
+            if (!store) {
+                return;
+            }
+            try {
+                this.renderAiStatus('正在写入笔记文件…');
+                await store.syncToDirectory();
+                this.aiStatus.connected = true;
+                this.aiStatus.permission = 'granted';
+                this.aiStatus.lastSync = new Date().toISOString();
+                this.renderAiStatus('已同步。AI 可读取 annotations.json / ai-context.md，分析结果写入 ai-review.json。', 'success');
+            } catch (error) {
+                console.error('[NotesView] 同步失败:', error);
+                this.renderAiStatus(`同步失败：${error.message || '未知错误'}`, 'error');
+            }
+        }
+
+        async readAiReview() {
+            const store = this.getStore();
+            if (!store) {
+                return;
+            }
+            try {
+                this.renderAiStatus('正在读取 ai-review.json…');
+                const payload = await store.readAiReviewFromDirectory();
+                const result = store.ingestAiReview(payload);
+                if (!result.ok) {
+                    this.renderAiStatus(`AI 结果校验失败：${(result.errors || []).join('；')}`, 'error');
+                    return;
+                }
+                this.render();
+                this.renderAiStatus(`已读取 ${result.added} 条建议，请逐条确认后写回。${result.summary ? `\n\nAI 总结：${result.summary}` : ''}`, 'success');
+                notify(`收到 ${result.added} 条 AI 建议`, 'success');
+            } catch (error) {
+                console.error('[NotesView] 读取 AI 结果失败:', error);
+                this.renderAiStatus(`读取失败：${error.message || '未知错误'}`, 'error');
+            }
+        }
+
+        promptImportAi() {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = 'application/json,.json';
+            input.addEventListener('change', () => {
+                const file = input.files && input.files[0];
+                if (file) {
+                    this.handleImportFile(file);
+                }
+            });
+            input.click();
+        }
+
+        async handleImportFile(file) {
+            try {
+                const text = await file.text();
+                const payload = JSON.parse(text);
+                const store = this.getStore();
+                if (payload && Array.isArray(payload.suggestions)) {
+                    const result = store.ingestAiReview(payload);
+                    if (!result.ok) {
+                        notify(`AI 结果校验失败：${(result.errors || []).join('；')}`, 'error');
+                        return;
+                    }
+                    this.render();
+                    notify(`已导入 ${result.added} 条 AI 建议，等待确认`, 'success');
+                    return;
+                }
+                if (payload && Array.isArray(payload.notes)) {
+                    const result = store.importPayload(payload, { prefer: 'newest' });
+                    this.render();
+                    notify(`导入完成：新增 ${result.added}，更新 ${result.updated}，跳过 ${result.skipped}`, 'success');
+                    return;
+                }
+                throw new Error('无法识别的 JSON 格式（需要 notes 或 suggestions 字段）');
+            } catch (error) {
+                console.error('[NotesView] 导入失败:', error);
+                notify(`导入失败：${error.message || '未知错误'}`, 'error');
+            }
+        }
+
+        async copyPrompt() {
+            try {
+                const store = this.getStore();
+                const prompt = `${store.buildAiPrompt()}\n\n请读取同目录的 ai-context.md 获取完整笔记数据。`;
+                if (global.navigator && navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(prompt);
+                    notify('AI 提示词已复制', 'success');
+                } else {
+                    downloadText('ai-prompt.md', prompt, 'text/markdown;charset=utf-8');
+                    notify('剪贴板不可用，已下载提示词文件', 'info');
+                }
+            } catch (error) {
+                notify(`复制失败：${error.message || '未知错误'}`, 'error');
+            }
+        }
+
+        downloadContext() {
+            const store = this.getStore();
+            downloadText('ai-context.md', store.buildAiMarkdown(), 'text/markdown;charset=utf-8');
+            notify('AI 上下文已下载', 'success');
+        }
+
+        renderAiInbox() {
+            const el = this.root.querySelector('[data-notes-role="ai-inbox"]');
+            if (!el) {
+                return;
+            }
+            const store = this.getStore();
+            const pending = store.listAiInbox('pending');
+            const state = store.load();
+            const summary = state.aiInbox.find((item) => item.status === 'pending' && item.summary);
+            if (!pending.length) {
+                el.innerHTML = '<div class="notes-ai-empty">暂无待审核的 AI 建议。连接文件夹并让 AI 生成 <code>ai-review.json</code> 后，点「读取 AI 结果」。</div>';
+                return;
+            }
+            el.innerHTML = `
+                <div class="notes-ai-inbox-head">
+                    <h4>待审核 AI 建议（${pending.length}）</h4>
+                    ${pending.length > 1 ? '<button type="button" class="notes-center-btn" data-notes-action="accept-all">全部接受</button>' : ''}
+                </div>
+                ${summary && summary.summary ? `<div class="notes-ai-summary"><strong>AI 总结</strong>${escapeHtml(summary.summary)}</div>` : ''}
+                <div class="notes-ai-suggestion-list">
+                    ${pending.map((item) => this.renderSuggestion(item)).join('')}
+                </div>
+            `;
+            el.querySelectorAll('[data-note-suggestion]').forEach((button) => {
+                button.addEventListener('click', (event) => {
+                    event.preventDefault();
+                    const suggestionId = button.dataset.noteSuggestion;
+                    const decision = button.dataset.decision;
+                    if (decision === 'accept') {
+                        const ok = store.acceptSuggestion(suggestionId);
+                        notify(ok ? '建议已写回笔记' : '该建议无法应用（可能目标笔记已删除）', ok ? 'success' : 'warning');
+                    } else {
+                        store.rejectSuggestion(suggestionId);
+                        notify('建议已忽略', 'info');
+                    }
+                    this.render();
+                });
+            });
+        }
+
+        renderSuggestion(item) {
+            const suggestion = item.suggestion || {};
+            const note = suggestion.noteId ? this.getStore().getNote(suggestion.noteId) : null;
+            const actionLabels = {
+                annotate: '添加 AI 批注',
+                tag: '添加标签',
+                create: '新建笔记',
+                summary: '总结'
+            };
+            const target = note
+                ? `${note.examTitle || note.examId} · ${note.questionLabel || '整篇'}`
+                : (suggestion.examId ? `${suggestion.examId}${suggestion.questionNumber ? ` · Q${suggestion.questionNumber}` : ''}` : '未知目标');
+            const body = suggestion.analysis || suggestion.content || '';
+            const tags = Array.isArray(suggestion.tags) && suggestion.tags.length
+                ? `<div class="notes-ai-suggestion-tags">${suggestion.tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join('')}</div>`
+                : '';
+            return `
+                <article class="notes-ai-suggestion">
+                    <header>
+                        <span class="notes-ai-action">${escapeHtml(actionLabels[suggestion.action] || suggestion.action)}</span>
+                        <span class="notes-ai-target">${escapeHtml(target)}</span>
+                    </header>
+                    <div class="notes-ai-suggestion-body">${escapeHtml(body)}</div>
+                    ${tags}
+                    <footer>
+                        <button type="button" class="notes-center-btn" data-note-suggestion="${escapeHtml(item.id)}" data-decision="reject">忽略</button>
+                        <button type="button" class="notes-center-btn primary" data-note-suggestion="${escapeHtml(item.id)}" data-decision="accept">接受并写回</button>
+                    </footer>
+                </article>
+            `;
+        }
+
+        acceptAllAi() {
+            const store = this.getStore();
+            const count = store.acceptAllSuggestions();
+            this.render();
+            notify(`已写回 ${count} 条 AI 建议`, 'success');
+        }
+
+    }
+
+    const instance = new NotesView();
+    global.NotesView = instance;
+    global.NotesViewClass = NotesView;
+
+    if (typeof module !== 'undefined' && module.exports) {
+        module.exports = NotesView;
+    }
+})(typeof window !== 'undefined' ? window : globalThis);

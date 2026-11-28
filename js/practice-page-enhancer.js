@@ -4513,3 +4513,383 @@
         console.log('成绩提取测试:', scoreInfo);
     };
 })();
+
+/* ============================================================
+   通用练习页笔记（适用于听力 / 旧版 HTML 练习页）
+   统一阅读页有自己的笔记抽屉，这里只在没有笔记入口的页面注入。
+   ============================================================ */
+(function setupUniversalPracticeNotes(global) {
+    'use strict';
+
+    if (global.__IELTS_UNIVERSAL_NOTES_READY__) {
+        return;
+    }
+    global.__IELTS_UNIVERSAL_NOTES_READY__ = true;
+
+    const STATE = {
+        open: false,
+        editingId: null,
+        quote: '',
+        tags: new Set(),
+        selection: ''
+    };
+
+    function getStore() {
+        try {
+            if (typeof global.getAnnotationStore === 'function') {
+                return global.getAnnotationStore();
+            }
+            if (typeof global.AnnotationStore === 'function') {
+                return new global.AnnotationStore();
+            }
+        } catch (error) {
+            console.warn('[UniversalNotes] 存储初始化失败:', error);
+        }
+        return null;
+    }
+
+    function getExamId() {
+        const enhancer = global.practicePageEnhancer;
+        if (enhancer && enhancer.examId) {
+            return String(enhancer.examId);
+        }
+        try {
+            const params = new URLSearchParams(global.location.search);
+            const fromQuery = params.get('examId') || params.get('exam') || params.get('id');
+            if (fromQuery) {
+                return String(fromQuery);
+            }
+        } catch (_) { /* ignore */ }
+        const meta = document.querySelector('meta[name="exam-id"], meta[name="examId"]');
+        if (meta && meta.content) {
+            return String(meta.content).trim();
+        }
+        if (document.body && document.body.dataset && document.body.dataset.examId) {
+            return String(document.body.dataset.examId).trim();
+        }
+        return String(global.location.pathname.split('/').filter(Boolean).pop() || 'unknown-exam').replace(/\.html?$/i, '');
+    }
+
+    function getExamType() {
+        const haystack = `${global.location.href} ${document.title}`.toLowerCase();
+        return haystack.includes('listen') || haystack.includes('听力') ? 'listening' : 'reading';
+    }
+
+    function escapeHtml(value) {
+        return String(value == null ? '' : value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function ensureStyles() {
+        if (document.getElementById('universal-notes-style')) {
+            return;
+        }
+        const style = document.createElement('style');
+        style.id = 'universal-notes-style';
+        style.textContent = `
+            #universal-notes-launch {
+                position: fixed; right: 18px; bottom: 18px; z-index: 9998;
+                border: 1px solid rgba(37,99,235,.35); background: #2563eb; color: #fff;
+                border-radius: 999px; padding: 9px 14px; font: inherit; font-size: 13px;
+                cursor: pointer; box-shadow: 0 10px 24px rgba(37,99,235,.28);
+                display: inline-flex; align-items: center; gap: 6px;
+            }
+            #universal-notes-launch span {
+                background: rgba(255,255,255,.22); border-radius: 999px; min-width: 18px;
+                padding: 0 5px; font-size: 11px; line-height: 18px; text-align: center;
+            }
+            #universal-notes-overlay {
+                position: fixed; inset: 0; background: rgba(15,23,42,.45); z-index: 100000;
+                display: none; align-items: center; justify-content: center; padding: 16px;
+            }
+            #universal-notes-overlay.open { display: flex; }
+            #universal-notes-modal {
+                width: min(460px, 96vw); max-height: 88vh; overflow: auto; background: #fff;
+                color: #0f172a; border-radius: 14px; box-shadow: 0 24px 60px rgba(15,23,42,.3);
+                padding: 16px 18px; font: inherit;
+            }
+            #universal-notes-modal h3 { margin: 0 0 4px; font-size: 16px; }
+            #universal-notes-modal p.sub { margin: 0 0 12px; font-size: 12px; color: #64748b; }
+            #universal-notes-modal textarea, #universal-notes-modal input[type="text"], #universal-notes-modal input[type="number"] {
+                width: 100%; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px;
+                font: inherit; font-size: 13px; margin-bottom: 8px; box-sizing: border-box;
+            }
+            #universal-notes-modal textarea { min-height: 110px; resize: vertical; line-height: 1.6; }
+            .un-note-row { display: flex; gap: 8px; }
+            .un-note-row > * { flex: 1; }
+            .un-note-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+            .un-note-actions button {
+                border: 1px solid #e2e8f0; background: #fff; border-radius: 8px; padding: 7px 12px;
+                font: inherit; font-size: 13px; cursor: pointer;
+            }
+            .un-note-actions .primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+            .un-note-list { margin-top: 12px; border-top: 1px solid #eef2f7; padding-top: 10px; }
+            .un-note-item { border: 1px solid #eef2f7; border-radius: 9px; padding: 8px 9px; margin-bottom: 6px; background: #fbfdff; }
+            .un-note-item header { display: flex; gap: 6px; align-items: center; font-size: 11px; color: #64748b; margin-bottom: 3px; }
+            .un-note-item .q { color: #1d4ed8; font-weight: 700; }
+            .un-note-item .body { font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; }
+            .un-note-item .tools { display: flex; gap: 4px; margin-left: auto; }
+            .un-note-item .tools button { border: none; background: transparent; cursor: pointer; color: #64748b; }
+            .un-note-quote { border-left: 2px solid #bfdbfe; background: #f8faff; padding: 4px 7px; font-size: 11.5px; color: #64748b; margin-bottom: 6px; max-height: 60px; overflow: auto; }
+            .un-note-tags { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 6px; }
+            .un-note-tag { border: 1px solid #e2e8f0; background: #fff; border-radius: 999px; padding: 1px 7px; font-size: 11px; cursor: pointer; color: #64748b; }
+            .un-note-tag.active { background: #eef2ff; border-color: #93c5fd; color: #1d4ed8; }
+            body.dark #universal-notes-modal, body.dark-mode #universal-notes-modal { background: #0f172a; color: #e2e8f0; }
+            body.dark #universal-notes-modal textarea, body.dark #universal-notes-modal input, body.dark-mode #universal-notes-modal textarea, body.dark-mode #universal-notes-modal input { background: #1e293b; border-color: #334155; color: #e2e8f0; }
+        `;
+        document.head.appendChild(style);
+    }
+
+    function ensureUi() {
+        if (document.getElementById('universal-notes-launch')) {
+            return;
+        }
+        ensureStyles();
+        const launch = document.createElement('button');
+        launch.type = 'button';
+        launch.id = 'universal-notes-launch';
+        launch.innerHTML = '✎ 笔记 <span id="universal-notes-count">0</span>';
+        launch.title = '打开笔记（Alt+N）';
+        launch.addEventListener('click', () => openModal());
+        document.body.appendChild(launch);
+
+        const overlay = document.createElement('div');
+        overlay.id = 'universal-notes-overlay';
+        overlay.innerHTML = `
+            <div id="universal-notes-modal" role="dialog" aria-modal="true" aria-label="练习笔记">
+                <h3>笔记与标注</h3>
+                <p class="sub">保存后会自动进入「更多 → 笔记与 AI 分析」，AI 也能读取。</p>
+                <div id="un-notes-context" style="font-size:12px;color:#1d4ed8;font-weight:600;margin-bottom:6px;"></div>
+                <div id="un-notes-quote" class="un-note-quote" hidden></div>
+                <div class="un-note-row">
+                    <input type="number" min="1" step="1" id="un-notes-question" placeholder="题号（可选）" />
+                    <input type="text" id="un-notes-tags" placeholder="标签，逗号分隔" />
+                </div>
+                <textarea id="un-notes-content" placeholder="记下思路、同义替换、定位句或易错点…"></textarea>
+                <div class="un-note-actions">
+                    <button type="button" id="un-notes-cancel">关闭</button>
+                    <button type="button" id="un-notes-save" class="primary">保存笔记</button>
+                </div>
+                <div id="un-notes-list" class="un-note-list"></div>
+            </div>
+        `;
+        overlay.addEventListener('click', (event) => {
+            if (event.target === overlay) {
+                closeModal();
+            }
+        });
+        document.body.appendChild(overlay);
+        document.getElementById('un-notes-cancel').addEventListener('click', closeModal);
+        document.getElementById('un-notes-save').addEventListener('click', saveNote);
+        document.getElementById('un-notes-content').addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                saveNote();
+            }
+        });
+        global.addEventListener('ielts-annotations-changed', refreshList);
+        document.addEventListener('keydown', (event) => {
+            if (event.altKey && !event.metaKey && !event.ctrlKey && String(event.key).toLowerCase() === 'n') {
+                event.preventDefault();
+                if (STATE.open) {
+                    closeModal();
+                } else {
+                    openModal();
+                }
+            }
+            if (event.key === 'Escape' && STATE.open) {
+                closeModal();
+            }
+        });
+        document.addEventListener('mouseup', () => {
+            const selection = global.getSelection();
+            const text = selection ? String(selection.toString() || '').trim() : '';
+            if (text) {
+                STATE.selection = text.slice(0, 2000);
+            }
+        });
+    }
+
+    function refreshBadge() {
+        const store = getStore();
+        const badge = document.getElementById('universal-notes-count');
+        if (!badge) {
+            return;
+        }
+        badge.textContent = store ? String(store.listNotes({ examId: getExamId() }).length) : '0';
+    }
+
+    function renderComposerTags() {
+        const row = document.getElementById('un-notes-tag-row');
+        if (!row) {
+            return;
+        }
+        row.querySelectorAll('.un-note-tag').forEach((button) => {
+            button.classList.toggle('active', STATE.tags.has(button.dataset.tag));
+        });
+    }
+
+    function resetComposer() {
+        STATE.editingId = null;
+        STATE.tags = new Set();
+        STATE.quote = STATE.selection || '';
+        const content = document.getElementById('un-notes-content');
+        const question = document.getElementById('un-notes-question');
+        const tags = document.getElementById('un-notes-tags');
+        if (content) content.value = '';
+        if (question) question.value = '';
+        if (tags) tags.value = '';
+        const quoteEl = document.getElementById('un-notes-quote');
+        if (quoteEl) {
+            if (STATE.quote) {
+                quoteEl.textContent = STATE.quote;
+                quoteEl.removeAttribute('hidden');
+            } else {
+                quoteEl.textContent = '';
+                quoteEl.setAttribute('hidden', '');
+            }
+        }
+        renderComposerTags();
+    }
+
+    function openModal() {
+        ensureUi();
+        const overlay = document.getElementById('universal-notes-overlay');
+        if (!overlay) {
+            return;
+        }
+        STATE.open = true;
+        overlay.classList.add('open');
+        resetComposer();
+        const context = document.getElementById('un-notes-context');
+        if (context) {
+            context.textContent = `${document.title || getExamId()} · ${getExamType() === 'listening' ? '听力' : '阅读'}`;
+        }
+        refreshList();
+        refreshBadge();
+        const content = document.getElementById('un-notes-content');
+        if (content) {
+            setTimeout(() => content.focus(), 30);
+        }
+    }
+
+    function closeModal() {
+        const overlay = document.getElementById('universal-notes-overlay');
+        if (overlay) {
+            overlay.classList.remove('open');
+        }
+        STATE.open = false;
+    }
+
+    function saveNote() {
+        const store = getStore();
+        const contentEl = document.getElementById('un-notes-content');
+        const questionEl = document.getElementById('un-notes-question');
+        const tagsEl = document.getElementById('un-notes-tags');
+        const content = contentEl ? String(contentEl.value || '').trim() : '';
+        if (!store) {
+            alert('笔记存储不可用，请检查浏览器本地存储权限。');
+            return;
+        }
+        if (!content) {
+            contentEl && contentEl.focus();
+            return;
+        }
+        const questionNumber = Number(questionEl && questionEl.value) || null;
+        try {
+            store.upsertNote({
+                id: STATE.editingId || undefined,
+                examId: getExamId(),
+                examTitle: document.title || getExamId(),
+                examType: getExamType(),
+                anchorType: questionNumber ? 'question' : 'page',
+                questionNumber,
+                questionNumbers: questionNumber ? [questionNumber] : [],
+                questionLabel: questionNumber ? `Q${questionNumber}` : '',
+                quote: STATE.quote || '',
+                content,
+                tags: tagsEl && tagsEl.value ? tagsEl.value : Array.from(STATE.tags)
+            });
+            resetComposer();
+            refreshList();
+            refreshBadge();
+            const saveBtn = document.getElementById('un-notes-save');
+            if (saveBtn) {
+                saveBtn.textContent = '已保存 ✓';
+                setTimeout(() => { saveBtn.textContent = '保存笔记'; }, 1400);
+            }
+        } catch (error) {
+            alert(`保存失败：${error.message || '未知错误'}`);
+        }
+    }
+
+    function refreshList() {
+        const list = document.getElementById('un-notes-list');
+        if (!list) {
+            return;
+        }
+        const store = getStore();
+        const notes = store ? store.listNotes({ examId: getExamId() }) : [];
+        refreshBadge();
+        if (!notes.length) {
+            list.innerHTML = '<div style="text-align:center;color:#94a3b8;font-size:12px;padding:10px;">还没有这个页面的笔记</div>';
+            return;
+        }
+        list.innerHTML = notes.map((note) => `
+            <div class="un-note-item" data-note-id="${escapeHtml(note.id)}">
+                <header>
+                    <span class="q">${escapeHtml(note.questionLabel || (note.questionNumber ? `Q${note.questionNumber}` : '整篇'))}</span>
+                    <span>${escapeHtml(new Date(note.updatedAt).toLocaleString())}</span>
+                    <span class="tools">
+                        <button type="button" data-note-action="edit" data-note-id="${escapeHtml(note.id)}" title="编辑">✎</button>
+                        <button type="button" data-note-action="delete" data-note-id="${escapeHtml(note.id)}" title="删除">🗑</button>
+                    </span>
+                </header>
+                ${note.quote ? `<div class="un-note-quote">${escapeHtml(note.quote)}</div>` : ''}
+                <div class="body">${escapeHtml(note.content)}</div>
+            </div>
+        `).join('');
+        list.querySelectorAll('[data-note-action]').forEach((button) => {
+            button.addEventListener('click', (event) => {
+                event.preventDefault();
+                const noteId = button.dataset.noteId;
+                if (button.dataset.noteAction === 'delete') {
+                    if (confirm('删除这条笔记？')) {
+                        store.deleteNote(noteId);
+                        refreshList();
+                        refreshBadge();
+                    }
+                } else {
+                    const note = store.getNote(noteId);
+                    if (!note) return;
+                    STATE.editingId = note.id;
+                    STATE.quote = note.quote || '';
+                    STATE.tags = new Set(note.tags || []);
+                    document.getElementById('un-notes-content').value = note.content || '';
+                    document.getElementById('un-notes-question').value = note.questionNumber || '';
+                    document.getElementById('un-notes-tags').value = (note.tags || []).join(', ');
+                    const quoteEl = document.getElementById('un-notes-quote');
+                    if (quoteEl && note.quote) {
+                        quoteEl.textContent = note.quote;
+                        quoteEl.removeAttribute('hidden');
+                    }
+                }
+            });
+        });
+    }
+
+    function init() {
+        ensureUi();
+        refreshBadge();
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+})(typeof window !== 'undefined' ? window : this);

@@ -656,6 +656,18 @@ class ExamSystemApp {
                         window.initializeBrowseView();
                     }
                     break;
+                case 'notes':
+                    Promise.resolve()
+                        .then(() => (window.AppEntry && typeof window.AppEntry.ensureMoreToolsGroup === 'function'
+                            ? window.AppEntry.ensureMoreToolsGroup()
+                            : null))
+                        .then(() => {
+                            if (window.NotesView && typeof window.NotesView.mount === 'function') {
+                                window.NotesView.mount();
+                            }
+                        })
+                        .catch((error) => console.error('[App] 激活笔记视图失败:', error));
+                    break;
                 case 'practice':
                     console.log('[App] 练习视图已激活，开始加载练习记录模块');
                     Promise.resolve()

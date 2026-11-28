@@ -18,6 +18,7 @@ const bundles = {
         'js/utils/environmentDetector.js',
         'js/utils/logger.js',
         'js/utils/storage.js',
+        'js/core/annotationStore.js',
         'js/core/storageProviderRegistry.js',
         'js/data/dataSources/storageDataSource.js',
         'js/data/repositories/baseRepository.js',
@@ -81,6 +82,9 @@ const bundles = {
     ],
     'js/bundles/practice.bundle.js': [
         'js/app/spellingErrorCollector.js',
+        'js/core/annotationStore.js',
+        'js/services/reviewInsights.js',
+        'js/utils/answerComparisonUtils.js',
         'js/utils/markdownExporter.js',
         'js/components/practiceRecordModal.js',
         'js/components/practiceHistoryEnhancer.js',
@@ -92,6 +96,7 @@ const bundles = {
         'js/app/suitePracticeMixin.js'
     ],
     'js/bundles/reading-page.bundle.js': [
+        'js/core/annotationStore.js',
         'js/runtime/readingExamRegistry.js',
         'js/runtime/readingExplanationRegistry.js',
         'js/runtime/readingHighlightShared.js',
@@ -104,6 +109,7 @@ const bundles = {
         'js/runtime/unifiedReadingPage.js'
     ],
     'js/bundles/practice-page-enhancer.bundle.js': [
+        'js/core/annotationStore.js',
         'js/utils/suiteBackGuard.js',
         'js/utils/answerMatchCore.js',
         'js/app/spellingErrorCollector.js',
@@ -116,6 +122,8 @@ const bundles = {
     ],
     'js/bundles/more.bundle.js': [
         'assets/wordlists/ielts_core.bundle.js',
+        'js/core/annotationStore.js',
+        'js/views/notesView.js',
         'js/utils/vocabDataIO.js',
         'js/core/vocabScheduler.js',
         'js/core/vocabStore.js',

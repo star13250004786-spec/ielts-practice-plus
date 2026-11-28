@@ -347,6 +347,23 @@
             handleInlineAction(target.dataset.indexAction, target);
         });
 
+        document.addEventListener('click', function (event) {
+            var trigger = event.target && event.target.closest
+                ? event.target.closest('[data-action="open-notes"]')
+                : null;
+            if (!trigger) {
+                return;
+            }
+            event.preventDefault();
+            ensureMore().then(function openNotesAfterBundle() {
+                if (global.NotesView && typeof global.NotesView.open === 'function') {
+                    global.NotesView.open();
+                } else if (typeof global.showMessage === 'function') {
+                    global.showMessage('笔记中心模块未就绪，请稍后重试。', 'warning');
+                }
+            });
+        });
+
         document.addEventListener('input', function (event) {
             var target = event.target;
             if (!target || !target.dataset || target.dataset.indexAction !== 'search-exams') {

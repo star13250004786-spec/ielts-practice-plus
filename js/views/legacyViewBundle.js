@@ -2308,6 +2308,18 @@
             actions = createNode('div', { className: 'record-actions-container' }, [
                 createNode('button', {
                     type: 'button',
+                    className: 'record-review-btn',
+                    title: '查看错题解析与笔记',
+                    dataset: { recordAction: 'review', recordId: recordId }
+                }, '📖'),
+                createNode('button', {
+                    type: 'button',
+                    className: 'record-replay-btn',
+                    title: '打开原卷回顾',
+                    dataset: { recordAction: 'replay', recordId: recordId }
+                }, '↗'),
+                createNode('button', {
+                    type: 'button',
                     className: 'delete-record-btn',
                     title: '删除此记录',
                     dataset: { recordAction: 'delete', recordId: recordId }

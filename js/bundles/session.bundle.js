@@ -495,7 +495,25 @@
             if (noteText) {
                 rawData.noteText = noteText;
             }
+            const notes = this._resolveSuiteEntryNotes(entry, draft);
+            if (notes.length > 0) {
+                rawData.notes = notes;
+            }
             return rawData;
+        },
+
+        _resolveSuiteEntryNotes(entry, draft = null) {
+            const sources = [
+                draft && draft.notes,
+                entry && entry.notes,
+                entry && entry.rawData && entry.rawData.notes
+            ];
+            for (const source of sources) {
+                if (Array.isArray(source) && source.length > 0) {
+                    return source.filter((note) => note && typeof note === 'object').slice();
+                }
+            }
+            return [];
         },
 
         _resolveSuiteEntryHighlights(entry, draft = null) {
@@ -607,6 +625,7 @@
                 scoreInfo: result.scoreInfo || {},
                 markedQuestions: Array.isArray(result.markedQuestions) ? result.markedQuestions.slice() : [],
                 highlights: this._resolveSuiteEntryHighlights(result, draft),
+                notes: this._resolveSuiteEntryNotes(result, draft),
                 noteText: this._resolveSuiteEntryNoteText(result, draft),
                 scrollY: this._resolveSuiteEntryScrollY(result, draft)
             };

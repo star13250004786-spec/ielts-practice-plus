@@ -2409,6 +2409,24 @@ def run_checks() -> Tuple[List[dict], bool]:
         results.append(_format_result("练习记录持久化删除链路测试", False, "测试脚本缺失"))
         all_passed = False
 
+    annotation_store_test = REPO_ROOT / "developer" / "tests" / "js" / "annotationStore.test.js"
+    if annotation_store_test.exists():
+        annotation_store_passed, annotation_store_payload = _run_json_subprocess(
+            ["node", str(annotation_store_test)],
+            timeout=30,
+        )
+        if annotation_store_passed and isinstance(annotation_store_payload, dict):
+            annotation_store_ok = annotation_store_payload.get("status") == "pass"
+            annotation_store_detail = annotation_store_payload.get("detail", annotation_store_payload)
+        else:
+            annotation_store_ok = False
+            annotation_store_detail = annotation_store_payload
+        results.append(_format_result("笔记与 AI 桥接单元测试", annotation_store_ok, annotation_store_detail))
+        all_passed &= annotation_store_ok
+    else:
+        results.append(_format_result("笔记与 AI 桥接单元测试", False, "测试脚本缺失"))
+        all_passed = False
+
     dictionary_service_test = REPO_ROOT / "developer" / "tests" / "js" / "dictionaryService.test.js"
     if dictionary_service_test.exists():
         dictionary_test_passed, dictionary_test_payload = _run_json_subprocess(

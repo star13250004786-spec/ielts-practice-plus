@@ -16,6 +16,7 @@
     "test:debug": "playwright test --debug",
     "test:unit": "vitest run",
     "test:unit:watch": "vitest",
-    "test:property": "vitest run --testNamePattern='Property'"
+    "test:property": "vitest run --testNamePattern='Property'",
+    "test:notes": "node tests/e2e/notes_review_flow.mjs"
   }
 }

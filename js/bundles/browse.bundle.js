@@ -2311,6 +2311,18 @@
             actions = createNode('div', { className: 'record-actions-container' }, [
                 createNode('button', {
                     type: 'button',
+                    className: 'record-review-btn',
+                    title: '查看错题解析与笔记',
+                    dataset: { recordAction: 'review', recordId: recordId }
+                }, '📖'),
+                createNode('button', {
+                    type: 'button',
+                    className: 'record-replay-btn',
+                    title: '打开原卷回顾',
+                    dataset: { recordAction: 'replay', recordId: recordId }
+                }, '↗'),
+                createNode('button', {
+                    type: 'button',
                     className: 'delete-record-btn',
                     title: '删除此记录',
                     dataset: { recordAction: 'delete', recordId: recordId }
@@ -9192,6 +9204,24 @@
                         : (Array.isArray(entry.realData?.highlights)
                             ? entry.realData.highlights.slice()
                             : (Array.isArray(record.realData?.highlights) ? record.realData.highlights.slice() : [])));
+                const notes = Array.isArray(entry.notes)
+                    ? entry.notes.filter((note) => note && typeof note === 'object').slice()
+                    : (Array.isArray(entry.rawData?.notes)
+                        ? entry.rawData.notes.slice()
+                        : (Array.isArray(entry.realData?.notes)
+                            ? entry.realData.notes.slice()
+                            : (Array.isArray(record.notes)
+                                ? record.notes.slice()
+                                : (Array.isArray(record.realData?.notes) ? record.realData.notes.slice() : []))));
+                const noteText = typeof entry.noteText === 'string'
+                    ? entry.noteText
+                    : (typeof entry.rawData?.noteText === 'string'
+                        ? entry.rawData.noteText
+                        : (typeof entry.realData?.noteText === 'string'
+                            ? entry.realData.noteText
+                            : (typeof record.noteText === 'string'
+                                ? record.noteText
+                                : (typeof record.realData?.noteText === 'string' ? record.realData.noteText : ''))));
                 const scrollY = Number.isFinite(Number(entry.scrollY))
                     ? Number(entry.scrollY)
                     : (Number.isFinite(Number(entry.rawData?.scrollY))
@@ -9224,6 +9254,8 @@
                             ? entryMetadata.markedQuestions.slice()
                             : (Array.isArray(recordMetadata.markedQuestions) ? recordMetadata.markedQuestions.slice() : [])),
                     highlights,
+                    notes,
+                    noteText,
                     scrollY,
                     metadata: mergedMetadata
                 };
@@ -9408,8 +9440,26 @@
         },
 
         async openPracticeRecordReplay(record) {
+            // 同步预开窗口，避免后续 await 之后 trigger 被弹窗拦截。
+            let preopenedWindow = null;
+            try {
+                const features = typeof this.calculateWindowFeatures === 'function'
+                    ? this.calculateWindowFeatures()
+                    : 'width=1200,height=800';
+                preopenedWindow = window.open('about:blank', `review_${Date.now().toString(36)}`, features);
+            } catch (_) {
+                preopenedWindow = null;
+            }
+
+            const closePreopened = () => {
+                if (preopenedWindow && !preopenedWindow.closed) {
+                    try { preopenedWindow.close(); } catch (_) { }
+                }
+            };
+
             const session = this._buildReviewSession(record);
             if (!session) {
+                closePreopened();
                 throw new Error('该练习记录缺少可回放的题目映射');
             }
             const store = this._ensureReviewReplayStore();
@@ -9418,6 +9468,7 @@
             const firstEntry = session.entries[0];
             if (!firstEntry || !firstEntry.examId) {
                 store.delete(session.sessionId);
+                closePreopened();
                 throw new Error('无法解析首题题目标识');
             }
 
@@ -9425,10 +9476,12 @@
                 reviewMode: true,
                 readOnly: true,
                 reviewSessionId: session.sessionId,
-                reviewEntryIndex: 0
+                reviewEntryIndex: 0,
+                reuseWindow: preopenedWindow || null
             });
             if (!openedWindow) {
                 store.delete(session.sessionId);
+                closePreopened();
                 throw new Error('无法打开回顾页面');
             }
             this._bindReviewWindowRef(session.sessionId, openedWindow);
@@ -10345,6 +10398,15 @@
                 const questionTypePerformance = realData?.questionTypePerformance && typeof realData.questionTypePerformance === 'object'
                     ? realData.questionTypePerformance
                     : {};
+                const noteRecords = Array.isArray(realData?.notes)
+                    ? realData.notes.filter((note) => note && typeof note === 'object').slice()
+                    : (Array.isArray(realData?.realData?.notes) ? realData.realData.notes.slice() : []);
+                const noteText = typeof realData?.noteText === 'string'
+                    ? realData.noteText
+                    : (typeof realData?.realData?.noteText === 'string' ? realData.realData.noteText : '');
+                const highlightRecords = Array.isArray(realData?.highlights)
+                    ? realData.highlights.slice()
+                    : (Array.isArray(realData?.realData?.highlights) ? realData.realData.highlights.slice() : []);
 
                 const forceIndividualSave = Boolean(options && options.forceIndividualSave);
                 const suiteSessionId = realData?.suiteSessionId
@@ -10402,6 +10464,9 @@
                         answerComparison,
                         questionTypeMap,
                         questionTypePerformance,
+                        notes: noteRecords,
+                        noteText,
+                        highlights: highlightRecords,
                         answerHistory: realData.answerHistory,
                         interactions: realData.interactions,
                         isRealData: true,
@@ -10416,6 +10481,9 @@
                     answerComparison,
                     questionTypeMap,
                     questionTypePerformance,
+                    notes: noteRecords,
+                    noteText,
+                    highlights: highlightRecords,
                     timestamp: Date.now()
                 };
 
@@ -16295,6 +16363,22 @@ function setupPracticeHistoryInteractions() {
         }
     };
 
+    const handleReview = (recordId, event) => {
+        if (!recordId) return;
+        if (event) event.preventDefault();
+        if (typeof showRecordDetails === 'function') {
+            showRecordDetails(recordId, { tab: 'review' });
+        }
+    };
+
+    const handleReplay = (recordId, event) => {
+        if (!recordId) return;
+        if (event) event.preventDefault();
+        if (typeof openRecordReplay === 'function') {
+            openRecordReplay(recordId);
+        }
+    };
+
     const handleSelection = (recordId, event) => {
         if (!getBulkDeleteModeState() || !recordId) return;
         if (event) event.preventDefault();
@@ -16323,6 +16407,14 @@ function setupPracticeHistoryInteractions() {
             handleDelete(this.dataset.recordId, event);
         });
 
+        window.DOM.delegate('click', '.practice-history-list [data-record-action="review"], #history-list [data-record-action="review"]', function (event) {
+            handleReview(this.dataset.recordId, event);
+        });
+
+        window.DOM.delegate('click', '.practice-history-list [data-record-action="replay"], #history-list [data-record-action="replay"]', function (event) {
+            handleReplay(this.dataset.recordId, event);
+        });
+
         window.DOM.delegate('click', '.practice-history-list .history-item, #history-list .history-item', function (event) {
             const actionTarget = event.target.closest('[data-record-action]');
             if (actionTarget) return;
@@ -16346,6 +16438,18 @@ function setupPracticeHistoryInteractions() {
             const deleteTarget = event.target.closest('[data-record-action="delete"]');
             if (deleteTarget && container.contains(deleteTarget)) {
                 handleDelete(deleteTarget.dataset.recordId, event);
+                return;
+            }
+
+            const reviewTarget = event.target.closest('[data-record-action="review"]');
+            if (reviewTarget && container.contains(reviewTarget)) {
+                handleReview(reviewTarget.dataset.recordId, event);
+                return;
+            }
+
+            const replayTarget = event.target.closest('[data-record-action="replay"]');
+            if (replayTarget && container.contains(replayTarget)) {
+                handleReplay(replayTarget.dataset.recordId, event);
                 return;
             }
 
@@ -17505,14 +17609,14 @@ function viewPDF(examId) {
 }
 
 // Bridge for record details to existing enhancer/modal if present
-function showRecordDetails(recordId) {
+function showRecordDetails(recordId, options = {}) {
     ensurePracticeSuiteReady().then(() => {
         if (window.practiceHistoryEnhancer && typeof window.practiceHistoryEnhancer.showRecordDetails === 'function') {
-            window.practiceHistoryEnhancer.showRecordDetails(recordId);
+            window.practiceHistoryEnhancer.showRecordDetails(recordId, options);
             return;
         }
         if (window.practiceRecordModal && typeof window.practiceRecordModal.showById === 'function') {
-            window.practiceRecordModal.showById(recordId);
+            window.practiceRecordModal.showById(recordId, options);
             return;
         }
         alert('无法显示记录详情：组件未加载');
@@ -17522,6 +17626,74 @@ function showRecordDetails(recordId) {
             showMessage('记录详情模块加载失败', 'error');
         } else {
             alert('记录详情模块加载失败');
+        }
+    });
+}
+
+function openRecordReplay(recordId) {
+    const findInMemory = () => {
+        if (typeof getPracticeRecordsState !== 'function') {
+            return null;
+        }
+        const memory = getPracticeRecordsState();
+        const list = Array.isArray(memory) ? memory : [];
+        return list.find((record) => record && (
+            String(record.id) === String(recordId) || String(record.sessionId) === String(recordId)
+        )) || null;
+    };
+
+    const launch = (target) => {
+        if (!target) {
+            return false;
+        }
+        if (!window.app || typeof window.app.openPracticeRecordReplay !== 'function') {
+            return false;
+        }
+        // openPracticeRecordReplay 会同步预开窗口，因此这里必须保持同步调用。
+        Promise.resolve(window.app.openPracticeRecordReplay(target)).catch((error) => {
+            console.error('[Practice] 打开原卷回顾失败:', error);
+            if (typeof showMessage === 'function') {
+                showMessage(`无法打开原卷回顾：${error.message || '未知错误'}`, 'error');
+            }
+        });
+        return true;
+    };
+
+    const memoryTarget = findInMemory();
+    if (launch(memoryTarget)) {
+        return;
+    }
+
+    ensurePracticeSuiteReady().then(async () => {
+        try {
+            const asyncTarget = findInMemory() || null;
+            if (launch(asyncTarget)) {
+                return;
+            }
+            let records = [];
+            if (window.storage && typeof window.storage.get === 'function') {
+                const stored = await window.storage.get('practice_records', []);
+                records = Array.isArray(stored) ? stored : [];
+            }
+            const target = records.find((record) => record && (
+                String(record.id) === String(recordId) || String(record.sessionId) === String(recordId)
+            ));
+            if (!target) {
+                throw new Error('记录不存在');
+            }
+            if (!launch(target)) {
+                throw new Error('当前版本不支持记录回放');
+            }
+        } catch (error) {
+            console.error('[Practice] 打开原卷回顾失败:', error);
+            if (typeof showMessage === 'function') {
+                showMessage(`无法打开原卷回顾：${error.message || '未知错误'}`, 'error');
+            }
+        }
+    }).catch((error) => {
+        console.error('[Practice] 回顾模块加载失败:', error);
+        if (typeof showMessage === 'function') {
+            showMessage('回顾模块加载失败', 'error');
         }
     });
 }
