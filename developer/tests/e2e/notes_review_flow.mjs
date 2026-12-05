@@ -122,6 +122,20 @@ try {
         throw new Error('原卷回顾没有恢复整篇笔记');
     }
 
+    log('原卷回顾（只读）下补记笔记');
+    if (await replay.locator('#notes-input').isDisabled()) {
+        throw new Error('回顾模式下笔记输入框被禁用，无法补记笔记');
+    }
+    await replay.click('#notes-toggle-btn');
+    await replay.waitForSelector('#notes-input:not([disabled])', { timeout: TIMEOUT });
+    await replay.fill('#notes-input', 'E2E：回顾模式补记一条');
+    await replay.click('#notes-save');
+    await replay.waitForTimeout(300);
+    const replayNotes = await replay.evaluate(() => window.getAnnotationStore().listNotes({}).map((note) => note.content));
+    if (!replayNotes.some((text) => text.includes('E2E：回顾模式补记一条'))) {
+        throw new Error('回顾模式下保存的笔记没有写入');
+    }
+
     log('打开笔记中心并导入 AI 建议，审核后写回');
     await replay.close();
     await page.goto(`${BASE_URL}/index.html?view=notes`, { waitUntil: 'domcontentloaded' });
@@ -133,6 +147,25 @@ try {
     if (!firstNoteId) {
         throw new Error('笔记中心没有读到练习中写入的笔记');
     }
+
+    log('笔记中心：外部存储事件不清空未保存草稿');
+    const editorSelector = 'textarea[data-notes-role="editor-content"]';
+    await page.locator('[data-notes-action="new"]').click();
+    await page.fill(editorSelector, 'E2E：未保存草稿');
+    await page.evaluate(() => {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'ielts_annotations_v1' }));
+    });
+    const draftValue = await page.inputValue(editorSelector);
+    if (draftValue !== 'E2E：未保存草稿') {
+        throw new Error(`storage 事件后未保存草稿被清空，实际为「${draftValue}」`);
+    }
+    const focusRole = await page.evaluate(() => document.activeElement && document.activeElement.dataset
+        ? document.activeElement.dataset.notesRole || ''
+        : '');
+    if (focusRole !== 'editor-content') {
+        throw new Error('storage 事件后编辑区焦点没有恢复到笔记输入框');
+    }
+
     const aiReview = {
         schemaVersion: 'IeltsAiReviewV1',
         generatedAt: new Date().toISOString(),
@@ -169,8 +202,8 @@ try {
     }
     console.log(JSON.stringify({
         status: 'pass',
-        detail: 'notes saved during practice, persisted into record, shown in review, restored on replay, AI suggestion imported and approved',
-        steps: 10
+        detail: 'notes saved during practice, persisted into record, shown in review, restored on replay, typed again in read-only replay, notes-center draft survives storage events, AI suggestion imported and approved',
+        steps: 12
     }, null, 2));
 } catch (error) {
     console.error(JSON.stringify({

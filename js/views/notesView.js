@@ -102,6 +102,7 @@
                 connected: false,
                 permission: 'unknown',
                 message: '',
+                messageType: '',
                 busy: false,
                 lastSync: ''
             };
@@ -275,6 +276,12 @@
                 if (role === 'search') {
                     this.filter.query = event.target.value;
                     this.renderList();
+                    return;
+                }
+                // 编辑区输入实时同步到内存，避免外部事件（另一个标签页保存笔记、
+                // 题库索引加载等）触发重渲染时把未保存的草稿清空。
+                if (typeof role === 'string' && role.indexOf('editor-') === 0) {
+                    this.captureEditorFromDom();
                 }
             });
             this.root.addEventListener('change', (event) => {
@@ -403,10 +410,58 @@
                 this.root.innerHTML = '<div class="notes-center-empty">笔记存储不可用，请检查浏览器本地存储权限。</div>';
                 return;
             }
+            const focusState = this.captureEditorFocus();
             this.renderStats();
             this.renderList();
             this.renderEditor();
             this.renderAiInbox();
+            this.renderAiStatus();
+            this.restoreEditorFocus(focusState);
+        }
+
+        /**
+         * 重渲染前记录编辑区焦点与光标位置，并在重渲染后恢复，
+         * 否则输入过程中一旦触发 render()（如 storage 事件）就会丢焦点、丢草稿。
+         */
+        captureEditorFocus() {
+            if (!this.root) {
+                return null;
+            }
+            const active = document.activeElement;
+            if (!active || !active.dataset || !this.root.contains(active)) {
+                return null;
+            }
+            if (typeof active.closest !== 'function' || !active.closest('.notes-editor')) {
+                return null;
+            }
+            const role = active.dataset.notesRole || '';
+            if (role.indexOf('editor-') !== 0) {
+                return null;
+            }
+            this.captureEditorFromDom();
+            return {
+                role,
+                start: typeof active.selectionStart === 'number' ? active.selectionStart : null,
+                end: typeof active.selectionEnd === 'number' ? active.selectionEnd : null
+            };
+        }
+
+        restoreEditorFocus(focusState) {
+            if (!focusState || !this.root) {
+                return;
+            }
+            const el = this.root.querySelector(`[data-notes-role="${focusState.role}"]`);
+            if (!el) {
+                return;
+            }
+            try {
+                el.focus();
+                if (focusState.start != null && typeof el.setSelectionRange === 'function') {
+                    el.setSelectionRange(focusState.start, focusState.end != null ? focusState.end : focusState.start);
+                }
+            } catch (error) {
+                // 忽略焦点恢复失败
+            }
         }
 
         renderStats() {
@@ -771,9 +826,15 @@
             if (!statusEl || !badgeEl) {
                 return;
             }
+            if (message !== undefined) {
+                this.aiStatus.message = message || '';
+                this.aiStatus.messageType = type || '';
+            }
             const supported = this.aiStatus.supported;
             const connected = this.aiStatus.connected;
             const permission = this.aiStatus.permission;
+            const messageText = this.aiStatus.message || '';
+            const messageType = this.aiStatus.messageType || '';
             badgeEl.textContent = !supported ? '浏览器不支持' : (connected ? (permission === 'granted' ? '已授权' : '待重新授权') : '未连接');
             badgeEl.className = `notes-ai-badge ${connected && permission === 'granted' ? 'connected' : ''}`;
             const info = this.getStore().getStorageInfo();
@@ -790,7 +851,7 @@
                 <div class="notes-ai-status-row muted">
                     <span>本地笔记：${escapeHtml(String(info.size))} 字符 · 键名 ${escapeHtml(info.key)}</span>
                 </div>
-                ${message ? `<div class="notes-ai-status-message ${type || ''}">${escapeHtml(message)}</div>` : ''}
+                ${messageText ? `<div class="notes-ai-status-message ${messageType}">${escapeHtml(messageText)}</div>` : ''}
             `;
         }
 

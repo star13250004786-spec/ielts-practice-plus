@@ -4195,7 +4195,10 @@
             const controls = document.querySelectorAll('input, textarea, select');
             controls.forEach((control) => {
                 if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement || control instanceof HTMLSelectElement) {
-                    control.disabled = this.readOnly;
+                    // 笔记弹窗独立于答题区：回顾模式下仍需允许继续记录笔记
+                    const insideNotes = typeof control.closest === 'function'
+                        && control.closest('#universal-notes-overlay, #universal-notes-modal');
+                    control.disabled = insideNotes ? false : this.readOnly;
                 }
             });
 

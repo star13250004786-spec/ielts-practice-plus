@@ -4246,7 +4246,11 @@
         const controls = document.querySelectorAll('input, textarea, select');
         controls.forEach((control) => {
             if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement || control instanceof HTMLSelectElement) {
-                control.disabled = state.readOnly;
+                // 笔记抽屉不参与答题锁定：提交后 / 原卷回顾时仍要允许补记笔记，
+                // 否则用户点开「✎ 笔记」只能看到被禁用的输入框，无法打字。
+                const insideNotes = typeof control.closest === 'function'
+                    && control.closest('#notes-panel');
+                control.disabled = insideNotes ? false : state.readOnly;
             }
         });
         syncPrimaryActionButtons();
