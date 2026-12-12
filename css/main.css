@@ -8999,3 +8999,100 @@ body[data-theme="dark"] .notes-center-heading h2 {
         font-size: 0.78rem;
     }
 }
+
+/* ===== 笔记中心：AI 直连分析面板 ===== */
+.notes-ai-api-panel {
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    padding: 16px;
+    background: #ffffff;
+}
+
+.notes-ai-form {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 12px;
+    margin: 14px 0 10px;
+}
+
+.notes-ai-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 0.8rem;
+    color: #475569;
+    min-width: 0;
+}
+
+.notes-ai-field > span {
+    font-weight: 600;
+    color: #334155;
+}
+
+.notes-ai-field input[type="text"],
+.notes-ai-field input[type="password"],
+.notes-ai-field input[type="url"],
+.notes-ai-field select {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid #dbe3ec;
+    border-radius: 8px;
+    background: #ffffff;
+    color: #0f172a;
+    font-size: 0.86rem;
+    line-height: 1.4;
+    box-sizing: border-box;
+}
+
+.notes-ai-field input:focus,
+.notes-ai-field select:focus {
+    outline: none;
+    border-color: #93b4f8;
+    box-shadow: 0 0 0 3px rgba(147, 180, 248, 0.22);
+}
+
+.notes-ai-field--check {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding-top: 20px;
+}
+
+.notes-ai-field--check span {
+    font-weight: 500;
+}
+
+.notes-ai-field--wide {
+    margin: 6px 0 10px;
+}
+
+.notes-ai-advanced {
+    margin: 4px 0 12px;
+    border: 1px dashed #e2e8f0;
+    border-radius: 10px;
+    padding: 8px 12px;
+    background: #f8fafc;
+}
+
+.notes-ai-advanced summary {
+    cursor: pointer;
+    font-size: 0.82rem;
+    color: #475569;
+    user-select: none;
+}
+
+.notes-ai-advanced[open] summary {
+    margin-bottom: 10px;
+}
+
+.notes-ai-field-hint {
+    margin: 0;
+    font-size: 0.76rem;
+    line-height: 1.6;
+    color: #94a3b8;
+}
+
+.notes-ai-api-panel .notes-ai-actions button[disabled] {
+    opacity: 0.6;
+    cursor: not-allowed;
+}

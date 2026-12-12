@@ -17,6 +17,9 @@
     "test:unit": "vitest run",
     "test:unit:watch": "vitest",
     "test:property": "vitest run --testNamePattern='Property'",
-    "test:notes": "node tests/e2e/notes_review_flow.mjs"
+    "test:notes": "node tests/e2e/notes_review_flow.mjs",
+    "test:notes-ai": "node tests/e2e/notes_ai_api_flow.mjs",
+    "test:tour": "node tests/e2e/onboarding_tour_flow.mjs",
+    "test:ai-notes-unit": "node tests/js/aiNotesClient.test.js"
   }
 }

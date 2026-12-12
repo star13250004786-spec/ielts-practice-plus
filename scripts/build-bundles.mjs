@@ -123,6 +123,7 @@ const bundles = {
     'js/bundles/more.bundle.js': [
         'assets/wordlists/ielts_core.bundle.js',
         'js/core/annotationStore.js',
+        'js/services/aiNotesClient.js',
         'js/views/notesView.js',
         'js/utils/vocabDataIO.js',
         'js/core/vocabScheduler.js',

@@ -199,12 +199,26 @@ assets/generated/listening-exams/listening-index.compat.js
 
 - 词汇练习：使用内置词表和记忆调度能力辅助复习。
 - 阅读背题：复用统一阅读页，直接查看答案、解析和定位高亮。
-- 笔记与 AI 分析：集中查看/编辑练习笔记，导出 JSON，按题号与标签筛选；通过本地 `notes/` 文件夹与 AI 交换数据。
+- 笔记与 AI 分析：集中查看/编辑练习笔记，导出 JSON，按题号与标签筛选；既可以直接调用各家官方 API 分析，也可以走零 API 的本地文件桥接。
 - 成就系统：根据练习和使用行为展示已解锁徽章。
 
-### 笔记与 AI 文件桥接（零 API）
+### 笔记与 AI 分析
 
-笔记默认保存在浏览器本地。若希望让 AI 读取并分析笔记，可在「更多 → 笔记与 AI 分析」中授权项目下的 `notes/` 文件夹：
+笔记默认保存在浏览器本地，支持两种分析方式，二者共用同一套「先生成建议、用户逐条确认后才写回」的审核流程。
+
+#### 方式一：应用内直连 API（DeepSeek / ChatGPT / Gemini / Claude）
+
+在「更多 → 笔记与 AI 分析 → AI 直连分析」里选择服务商、填写 API Key，点「开始分析」即可：
+
+- 支持四家官方接口：DeepSeek、OpenAI（ChatGPT）、Google Gemini、Anthropic Claude；
+- 请求由浏览器直接发往所选服务商，项目本身没有中转服务器；
+- API Key 默认只存在当前标签页的 `sessionStorage`，勾选「记住 Key」后才写入本机 `localStorage`；Key 不会进入笔记数据、导出文件或日志，可随时「清除 Key」；
+- 模型名可手改，也可点「获取模型列表」从官方接口拉取；默认地址与模型只是开箱默认值；
+- 若浏览器直连被跨域拦截，可在「高级设置」里填写自建代理的 Base URL，或改用下面的文件桥接。
+
+#### 方式二：本地文件桥接（零 API）
+
+不希望填写 Key 时，在「更多 → 笔记与 AI 分析」中授权项目下的 `notes/` 文件夹：
 
 1. 应用写出 `notes/annotations.json`（完整笔记）和 `notes/ai-context.md`（给 AI 的上下文与任务说明）；
 2. AI 读取文件后把分析结果写入 `notes/ai-review.json`；

@@ -1,6 +1,27 @@
-# 笔记 AI 文件桥接（零 API）
+# 笔记与 AI 分析
 
-这个目录是「笔记与 AI 分析」的本地文件桥。应用不会调用任何大模型接口，也不需要 API Key：AI 只读写这里的 JSON / Markdown 文件，学生确认后才会回写笔记。
+「笔记与 AI 分析」有两种用法，共用同一套审核流程：AI 只产出建议，学生在应用里逐条「接受并写回」后才会改笔记。
+
+## 方式一：应用内直连 API（推荐）
+
+在「更多 → 笔记与 AI 分析 → AI 直连分析」里选择服务商并填入 API Key：
+
+| 服务商 | 接口 | 默认模型（可改） |
+| --- | --- | --- |
+| DeepSeek | `POST https://api.deepseek.com/chat/completions` | `deepseek-v4-flash` |
+| ChatGPT（OpenAI） | `POST https://api.openai.com/v1/chat/completions` | `gpt-5-mini` |
+| Gemini（Google） | `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` | `gemini-3-flash-preview` |
+| Claude（Anthropic） | `POST https://api.anthropic.com/v1/messages` | `claude-sonnet-4-5` |
+
+- 请求由浏览器直接发往服务商，项目没有中转服务器；
+- Key 默认只放 `sessionStorage`，勾选「记住 Key」才写入 `localStorage`，可用「清除 Key」随时移除；
+- 模型名可以手改，也可以点「获取模型列表」从官方 `/models` 接口拉取；
+- 浏览器直连被跨域拦截时，可在「高级设置」里填自建代理的 Base URL，或改用下面的文件桥接；
+- 服务商返回的内容会被解析、校验为 `IeltsAiReviewV1`，然后进入「待审核 AI 建议」列表。
+
+## 方式二：本地文件桥接（零 API）
+
+这个目录是文件桥。应用不会调用任何大模型接口，也不需要 API Key：AI 只读写这里的 JSON / Markdown 文件，学生确认后才会回写笔记。
 
 ## 文件说明
 

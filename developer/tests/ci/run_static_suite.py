@@ -2427,6 +2427,24 @@ def run_checks() -> Tuple[List[dict], bool]:
         results.append(_format_result("笔记与 AI 桥接单元测试", False, "测试脚本缺失"))
         all_passed = False
 
+    ai_notes_client_test = REPO_ROOT / "developer" / "tests" / "js" / "aiNotesClient.test.js"
+    if ai_notes_client_test.exists():
+        ai_notes_passed, ai_notes_payload = _run_json_subprocess(
+            ["node", str(ai_notes_client_test)],
+            timeout=60,
+        )
+        if ai_notes_passed and isinstance(ai_notes_payload, dict):
+            ai_notes_ok = ai_notes_payload.get("status") == "pass"
+            ai_notes_detail = ai_notes_payload.get("detail", ai_notes_payload)
+        else:
+            ai_notes_ok = False
+            ai_notes_detail = ai_notes_payload
+        results.append(_format_result("笔记 AI 直连分析单元测试", ai_notes_ok, ai_notes_detail))
+        all_passed &= ai_notes_ok
+    else:
+        results.append(_format_result("笔记 AI 直连分析单元测试", False, "测试脚本缺失"))
+        all_passed = False
+
     dictionary_service_test = REPO_ROOT / "developer" / "tests" / "js" / "dictionaryService.test.js"
     if dictionary_service_test.exists():
         dictionary_test_passed, dictionary_test_payload = _run_json_subprocess(

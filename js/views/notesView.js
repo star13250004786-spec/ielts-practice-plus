@@ -106,6 +106,12 @@
                 busy: false,
                 lastSync: ''
             };
+            // AI 直连（各家官方 API）状态
+            this.aiApi = {
+                busy: false,
+                controller: null,
+                modelCache: {}
+            };
             this.bound = false;
         }
 
@@ -142,6 +148,7 @@
                 host.innerHTML = this.renderShell();
                 this.mounted = true;
                 this.bindEvents();
+                this.syncAiApiForm();
             }
             this.render();
             this.refreshDirectoryStatus();
@@ -214,11 +221,68 @@
                         </aside>
                         <section class="notes-editor-panel" data-notes-role="editor"></section>
                     </div>
+                    <section class="notes-ai-panel notes-ai-api-panel">
+                        <header class="notes-ai-header">
+                            <div>
+                                <h3>🧠 AI 直连分析</h3>
+                                <p>填一次 API Key，就能在应用内直接分析全部笔记，支持 DeepSeek / ChatGPT / Gemini / Claude 官方接口。Key 只保存在本机浏览器，请求由浏览器直接发往你选择的服务商，不经过任何中转。分析结果同样先进入待审核列表。</p>
+                            </div>
+                            <span class="notes-ai-badge" data-notes-role="ai-api-badge">未配置</span>
+                        </header>
+                        <div class="notes-ai-form">
+                            <label class="notes-ai-field">
+                                <span>服务商</span>
+                                <select data-notes-role="ai-provider">
+                                    <option value="deepseek">DeepSeek</option>
+                                    <option value="openai">ChatGPT（OpenAI）</option>
+                                    <option value="gemini">Gemini（Google）</option>
+                                    <option value="claude">Claude（Anthropic）</option>
+                                </select>
+                            </label>
+                            <label class="notes-ai-field">
+                                <span>模型</span>
+                                <input type="text" list="notes-ai-model-options" data-notes-role="ai-model" spellcheck="false" autocomplete="off" placeholder="模型名" />
+                                <datalist id="notes-ai-model-options" data-notes-role="ai-model-options"></datalist>
+                            </label>
+                            <label class="notes-ai-field">
+                                <span>API Key</span>
+                                <input type="password" data-notes-role="ai-key" autocomplete="off" spellcheck="false" placeholder="只保存在本机浏览器" />
+                            </label>
+                            <label class="notes-ai-field notes-ai-field--check">
+                                <input type="checkbox" data-notes-role="ai-remember" />
+                                <span>记住 Key</span>
+                            </label>
+                        </div>
+                        <label class="notes-ai-field notes-ai-field--wide">
+                            <span>补充要求（可选）</span>
+                            <input type="text" data-notes-role="ai-extra" maxlength="500" placeholder="例如：重点分析段落标题题、同义替换和定位" />
+                        </label>
+                        <details class="notes-ai-advanced">
+                            <summary>高级设置（接口地址 / 自建代理）</summary>
+                            <label class="notes-ai-field notes-ai-field--wide">
+                                <span>Base URL</span>
+                                <input type="url" data-notes-role="ai-base" spellcheck="false" autocomplete="off" />
+                            </label>
+                            <p class="notes-ai-field-hint">默认使用官方地址。如果浏览器直连被跨域拦截，可以填自建代理地址；不想处理 Key 时可用下方的文件桥接。</p>
+                        </details>
+                        <div class="notes-ai-actions">
+                            <button type="button" class="notes-center-btn primary" data-notes-action="run-ai-api">
+                                开始分析
+                            </button>
+                            <button type="button" class="notes-center-btn" data-notes-action="fetch-ai-models">
+                                获取模型列表
+                            </button>
+                            <button type="button" class="notes-center-btn" data-notes-action="clear-ai-key">
+                                清除 Key
+                            </button>
+                        </div>
+                        <div class="notes-ai-status" data-notes-role="ai-api-status"></div>
+                    </section>
                     <section class="notes-ai-panel">
                         <header class="notes-ai-header">
                             <div>
-                                <h3>🤖 AI 文件桥接</h3>
-                                <p>零 API：不填 Key、不联网。AI 读取 <code>annotations.json</code> / <code>ai-context.md</code>，把分析写入 <code>ai-review.json</code>，你确认后才会写回。</p>
+                                <h3>🗂️ AI 文件桥接（零 API）</h3>
+                                <p>不填 Key、应用不联网：AI 读取 <code>annotations.json</code> / <code>ai-context.md</code>，把分析写入 <code>ai-review.json</code>，你确认后才会写回。想用本地 coding agent 或任何不提供 API 的模型时走这条路。</p>
                             </div>
                             <span class="notes-ai-badge" data-notes-role="ai-badge">未连接</span>
                         </header>
@@ -283,6 +347,9 @@
                 if (typeof role === 'string' && role.indexOf('editor-') === 0) {
                     this.captureEditorFromDom();
                 }
+                if (role === 'ai-key' || role === 'ai-model' || role === 'ai-base') {
+                    this.renderAiApiStatus();
+                }
             });
             this.root.addEventListener('change', (event) => {
                 const role = event.target.dataset.notesRole;
@@ -292,6 +359,14 @@
                 } else if (role === 'tag-filter') {
                     this.filter.tag = event.target.value;
                     this.renderList();
+                } else if (role === 'ai-provider') {
+                    this.applyAiProvider(event.target.value);
+                } else if (role === 'ai-remember') {
+                    // 勾选「记住」时立刻按新策略落盘/清理 Key
+                    this.persistAiForm(true);
+                    this.renderAiApiStatus();
+                } else if (role === 'ai-model' || role === 'ai-base' || role === 'ai-extra') {
+                    this.persistAiForm();
                 }
             });
             this.root.addEventListener('submit', (event) => {
@@ -395,6 +470,15 @@
                     break;
                 case 'accept-all':
                     this.acceptAllAi();
+                    break;
+                case 'run-ai-api':
+                    this.runAiAnalysis();
+                    break;
+                case 'fetch-ai-models':
+                    this.fetchAiModels();
+                    break;
+                case 'clear-ai-key':
+                    this.clearAiKey();
                     break;
                 default:
                     break;
@@ -782,6 +866,295 @@
             this.editor = { id: null, examId: '', questionNumber: '', quote: '', content: '', tags: '' };
             this.render();
             notify('笔记已清空', 'success');
+        }
+
+        /* ---------------- AI 直连（各家官方 API） ---------------- */
+
+        getAiClient() {
+            return global.AiNotesClient || null;
+        }
+
+        aiField(role) {
+            return this.root ? this.root.querySelector(`[data-notes-role="${role}"]`) : null;
+        }
+
+        /** 把本地配置回填到表单（只在首次挂载时执行，避免打断输入）。 */
+        syncAiApiForm() {
+            const client = this.getAiClient();
+            if (!client || !this.root) {
+                return;
+            }
+            const config = client.getConfig();
+            const defaultProvider = client.PROVIDERS[config.provider] ? config.provider : 'deepseek';
+            const providerEl = this.aiField('ai-provider');
+            const modelEl = this.aiField('ai-model');
+            const baseEl = this.aiField('ai-base');
+            const extraEl = this.aiField('ai-extra');
+            const rememberEl = this.aiField('ai-remember');
+            const keyEl = this.aiField('ai-key');
+            if (providerEl) {
+                providerEl.value = defaultProvider;
+            }
+            if (modelEl) {
+                modelEl.value = config.model || client.PROVIDERS[defaultProvider].model;
+            }
+            if (baseEl) {
+                baseEl.value = config.baseUrl || client.PROVIDERS[defaultProvider].baseUrl;
+            }
+            if (extraEl) {
+                extraEl.value = config.extraInstruction || '';
+            }
+            if (rememberEl) {
+                rememberEl.checked = config.rememberKey === true;
+            }
+            if (keyEl) {
+                keyEl.value = client.getApiKey(defaultProvider).key;
+                keyEl.placeholder = client.PROVIDERS[defaultProvider].keyHint || '只保存在本机浏览器';
+            }
+            this.updateAiModelOptions(defaultProvider);
+            this.renderAiApiStatus();
+        }
+
+        updateAiModelOptions(providerId) {
+            const client = this.getAiClient();
+            const datalist = this.aiField('ai-model-options');
+            if (!client || !datalist) {
+                return;
+            }
+            const provider = client.PROVIDERS[providerId] || client.PROVIDERS.deepseek;
+            const cached = (this.aiApi && this.aiApi.modelCache && this.aiApi.modelCache[providerId]) || [];
+            const models = Array.from(new Set(cached.concat(provider.models || [])));
+            datalist.innerHTML = models.map((model) => `<option value="${escapeHtml(model)}"></option>`).join('');
+        }
+
+        applyAiProvider(providerId) {
+            const client = this.getAiClient();
+            if (!client) {
+                return;
+            }
+            const provider = client.PROVIDERS[providerId] || client.PROVIDERS.deepseek;
+            const modelEl = this.aiField('ai-model');
+            const baseEl = this.aiField('ai-base');
+            const keyEl = this.aiField('ai-key');
+            const rememberEl = this.aiField('ai-remember');
+            if (modelEl) {
+                modelEl.value = provider.model;
+            }
+            if (baseEl) {
+                baseEl.value = provider.baseUrl;
+            }
+            if (keyEl) {
+                keyEl.value = client.getApiKey(provider.id).key;
+                keyEl.placeholder = provider.keyHint || '只保存在本机浏览器';
+            }
+            if (rememberEl) {
+                rememberEl.checked = client.getConfig().rememberKey === true;
+            }
+            client.setConfig({ provider: provider.id, model: provider.model, baseUrl: provider.baseUrl });
+            this.updateAiModelOptions(provider.id);
+            this.renderAiApiStatus();
+        }
+
+        readAiForm() {
+            const value = (role) => {
+                const el = this.aiField(role);
+                return el ? String(el.value || '') : '';
+            };
+            const rememberEl = this.aiField('ai-remember');
+            return {
+                provider: value('ai-provider') || 'deepseek',
+                model: value('ai-model').trim(),
+                apiKey: value('ai-key').trim(),
+                baseUrl: value('ai-base').trim(),
+                extraInstruction: value('ai-extra').trim(),
+                rememberKey: Boolean(rememberEl && rememberEl.checked)
+            };
+        }
+
+        persistAiForm(includeKey) {
+            const client = this.getAiClient();
+            if (!client) {
+                return null;
+            }
+            const form = this.readAiForm();
+            client.setConfig({
+                provider: form.provider,
+                model: form.model,
+                baseUrl: form.baseUrl,
+                extraInstruction: form.extraInstruction,
+                rememberKey: form.rememberKey
+            });
+            if (includeKey) {
+                // Key 只写进本机浏览器存储；勾选「记住」才落到 localStorage
+                client.setApiKey(form.provider, form.apiKey, form.rememberKey);
+            }
+            return form;
+        }
+
+        renderAiApiStatus(message, type) {
+            const statusEl = this.aiField('ai-api-status');
+            const badgeEl = this.aiField('ai-api-badge');
+            if (!statusEl || !badgeEl) {
+                return;
+            }
+            this.aiApi.message = message !== undefined ? message : this.aiApi.message;
+            this.aiApi.messageType = type !== undefined ? type : this.aiApi.messageType;
+            const client = this.getAiClient();
+            if (!client) {
+                badgeEl.textContent = '模块未加载';
+                badgeEl.className = 'notes-ai-badge';
+                statusEl.innerHTML = '<div class="notes-ai-status-row">AI 模块未加载，请刷新页面后重试。</div>';
+                return;
+            }
+            const form = this.readAiForm();
+            const provider = client.PROVIDERS[form.provider] || client.PROVIDERS.deepseek;
+            const hasKey = Boolean(form.apiKey);
+            badgeEl.textContent = hasKey ? '已配置' : '未配置';
+            badgeEl.className = `notes-ai-badge ${hasKey ? 'connected' : ''}`;
+            const messageText = this.aiApi.message || '';
+            const messageType = this.aiApi.messageType || '';
+            const storageHint = form.rememberKey
+                ? 'Key 已勾选「记住」，保存在本机浏览器 localStorage。'
+                : 'Key 只保存在本标签页的 sessionStorage，关闭标签页即失效。';
+            statusEl.innerHTML = `
+                <div class="notes-ai-status-row">
+                    <span class="notes-ai-dot ${hasKey ? 'on' : ''}"></span>
+                    <span>${escapeHtml(provider.label)}${form.model ? ` · ${escapeHtml(form.model)}` : ''}</span>
+                </div>
+                <div class="notes-ai-status-row muted">
+                    <span>${escapeHtml(storageHint)} 请求由浏览器直接发往服务商。</span>
+                </div>
+                ${messageText ? `<div class="notes-ai-status-message ${escapeHtml(messageType)}">${escapeHtml(messageText)}</div>` : ''}
+            `;
+        }
+
+        setAiApiBusy(busy) {
+            this.aiApi.busy = Boolean(busy);
+            const runButton = this.root ? this.root.querySelector('[data-notes-action="run-ai-api"]') : null;
+            if (runButton) {
+                runButton.disabled = this.aiApi.busy;
+                runButton.textContent = this.aiApi.busy ? '分析中…' : '开始分析';
+            }
+            const fetchButton = this.root ? this.root.querySelector('[data-notes-action="fetch-ai-models"]') : null;
+            if (fetchButton) {
+                fetchButton.disabled = this.aiApi.busy;
+            }
+        }
+
+        async runAiAnalysis() {
+            const client = this.getAiClient();
+            if (!client) {
+                notify('AI 模块未加载，请刷新页面后重试', 'error');
+                return;
+            }
+            if (this.aiApi.busy) {
+                return;
+            }
+            const store = this.getStore();
+            if (!store) {
+                notify('笔记存储不可用', 'error');
+                return;
+            }
+            const stats = store.getStats();
+            if (!stats.total) {
+                this.renderAiApiStatus('还没有笔记，先在练习页记几条再来分析。', 'warning');
+                return;
+            }
+            const form = this.readAiForm();
+            if (!form.apiKey) {
+                this.renderAiApiStatus('请先填写 API Key；不想填 Key 时可以用下面的「AI 文件桥接」。', 'warning');
+                return;
+            }
+            if (!form.model) {
+                this.renderAiApiStatus('请填写模型名，或点「获取模型列表」选一个。', 'warning');
+                return;
+            }
+            this.persistAiForm(true);
+
+            const controller = typeof global.AbortController === 'function' ? new global.AbortController() : null;
+            this.aiApi.controller = controller;
+            this.setAiApiBusy(true);
+            const providerLabel = client.PROVIDERS[form.provider].label;
+            this.renderAiApiStatus(`正在请求 ${providerLabel} · ${form.model}，笔记较多时可能需要几十秒…`);
+
+            try {
+                const result = await client.analyze({
+                    store,
+                    provider: form.provider,
+                    apiKey: form.apiKey,
+                    model: form.model,
+                    baseUrl: form.baseUrl,
+                    extraInstruction: form.extraInstruction,
+                    signal: controller ? controller.signal : undefined,
+                    onProgress: (progress) => {
+                        if (progress && progress.stage === 'requesting') {
+                            this.renderAiApiStatus(`已发送请求，等待 ${providerLabel} 返回…`);
+                        }
+                    }
+                });
+                this.aiApi.message = '';
+                this.render();
+                this.renderAiApiStatus(
+                    `已生成 ${result.added} 条建议，请逐条确认后写回。${result.summary ? `\n\nAI 总结：${result.summary}` : ''}`,
+                    'success'
+                );
+                notify(`AI 分析完成：${result.added} 条建议`, 'success');
+            } catch (error) {
+                console.error('[NotesView] AI 直连分析失败:', error);
+                const detail = [error.message || '分析失败', error.hint].filter(Boolean).join('\n\n');
+                this.aiApi.message = '';
+                this.renderAiApiStatus(detail, 'error');
+                notify(`AI 分析失败：${error.message || '未知错误'}`, 'error');
+            } finally {
+                this.aiApi.controller = null;
+                this.setAiApiBusy(false);
+            }
+        }
+
+        async fetchAiModels() {
+            const client = this.getAiClient();
+            if (!client || this.aiApi.busy) {
+                return;
+            }
+            const form = this.readAiForm();
+            if (!form.apiKey) {
+                this.renderAiApiStatus('请先填写 API Key 才能获取模型列表。', 'warning');
+                return;
+            }
+            this.setAiApiBusy(true);
+            this.renderAiApiStatus('正在获取模型列表…');
+            try {
+                const list = await client.listModels({
+                    provider: form.provider,
+                    apiKey: form.apiKey,
+                    baseUrl: form.baseUrl
+                });
+                this.aiApi.modelCache[form.provider] = list;
+                this.updateAiModelOptions(form.provider);
+                this.renderAiApiStatus(`已获取 ${list.length} 个可用模型，点模型输入框即可选择。`, 'success');
+            } catch (error) {
+                console.error('[NotesView] 获取模型列表失败:', error);
+                const detail = [error.message || '获取模型列表失败', error.hint].filter(Boolean).join('\n\n');
+                this.renderAiApiStatus(detail, 'error');
+            } finally {
+                this.setAiApiBusy(false);
+            }
+        }
+
+        clearAiKey() {
+            const client = this.getAiClient();
+            if (!client) {
+                return;
+            }
+            const form = this.readAiForm();
+            client.clearApiKey(form.provider);
+            const keyEl = this.aiField('ai-key');
+            if (keyEl) {
+                keyEl.value = '';
+            }
+            this.aiApi.message = '';
+            this.renderAiApiStatus('已清除本机保存的 Key。', 'success');
+            notify('已清除本机保存的 API Key', 'success');
         }
 
         /* ---------------- AI bridge ---------------- */

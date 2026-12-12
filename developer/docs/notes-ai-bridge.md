@@ -109,7 +109,31 @@
 - 文件写入必须由用户通过 `showDirectoryPicker()` 授权；权限失效时需重新授权；
 - 不支持 File System Access API 的浏览器降级为「导出 / 导入 JSON」，核心功能仍可用。
 
-## 4. 练习记录的笔记持久化
+## 4. 直连 API 分析（可选）
+
+文件：`js/services/aiNotesClient.js`（打包进 `js/bundles/more.bundle.js`）
+
+浏览器直接请求服务商接口，不经过任何中转：
+
+| provider id | 协议 | 默认地址 | 默认模型 |
+| --- | --- | --- | --- |
+| `deepseek` | OpenAI Chat Completions 兼容 | `https://api.deepseek.com` | `deepseek-v4-flash` |
+| `openai` | Chat Completions | `https://api.openai.com/v1` | `gpt-5-mini` |
+| `gemini` | `models/{model}:generateContent` | `https://generativelanguage.googleapis.com/v1beta` | `gemini-3-flash-preview` |
+| `claude` | Messages API | `https://api.anthropic.com/v1` | `claude-sonnet-4-5` |
+
+要点：
+
+- `buildRequest()` 负责按服务商拼 URL / Header / Body：OpenAI 兼容用 `Bearer`，Gemini 用 `?key=`，Claude 用 `x-api-key` + `anthropic-version` + `anthropic-dangerous-direct-browser-access`；
+- `analyze()` 用 `store.buildAiPrompt()` 作为系统提示词、`store.buildAiMarkdown()`（去掉重复任务与写回说明）作为用户内容，调用后把返回文本交给 `parseJsonLoose()`（兼容 ```json 围栏与前后说明），再走 `store.ingestAiReview()` 进入 `aiInbox`，因此与文件桥接共享 `validateAiReview()` 的全部约束；
+- OpenAI 兼容接口遇到 `response_format` 不支持的 400 时会自动降级重试一次；
+- `listModels()` 拉取各家 `/models`（Gemini 过滤 `generateContent`），用于模型下拉建议，避免默认模型随服务商迭代失效；
+- 网络/跨域失败会附带「用 http(s) 打开、检查代理、填自建 Base URL、改用文件桥接」的提示；
+- Key 默认存 `sessionStorage`，勾选「记住 Key」后存 `localStorage`，不进 `annotations.json` / 导出文件 / 日志；`clearApiKey()` 可一次清空。
+
+UI（`js/views/notesView.js`）新增「🧠 AI 直连分析」面板：服务商 / 模型 / Key / 记住 Key / 补充要求 / 高级 Base URL，以及「开始分析」「获取模型列表」「清除 Key」。分析成功后复用现有 `aiInbox` 审核列表。零 API 的「🗂️ AI 文件桥接」面板保持原样。
+
+## 5. 练习记录的笔记持久化
 
 - 统一阅读页：
   - `buildSubmissionSnapshot()` 增加 `notes: collectNotesForExam(state.examId)`；
@@ -124,9 +148,12 @@
   - `_resolveSuiteEntryNotes()` 合并套题分篇笔记；
   - 套题回放条目携带笔记。
 
-## 5. 测试
+## 6. 测试
 
 - `developer/tests/js/annotationStore.test.js`：CRUD、筛选、AI 审核、接受/拒绝、导出/导入。
+- `developer/tests/js/aiNotesClient.test.js`：四家服务商请求构造、JSON 解析、`analyze()` 写入收件箱、降级重试、错误提示、模型列表、Key 存储策略。
+- `developer/tests/e2e/notes_ai_api_flow.mjs`：面板渲染、服务商切换、mock 接口跑通「分析 → 审核 → 写回」，并确认文件桥接入口仍在。
+- `developer/tests/e2e/onboarding_tour_flow.mjs`：引导全流程不卡死（指针锁、逃生按钮、幽灵节点、中断重开）。
 - `developer/tests/ci/run_static_suite.py`：已接入「笔记与 AI 桥接单元测试」。
 
 手动验证：
@@ -138,8 +165,10 @@
 5. Chrome/Edge 下授权 `notes/`，确认生成 `annotations.json` 与 `ai-context.md`；
 6. 用 `node scripts/notes-ai.mjs` 生成上下文 / 校验 / 应用 AI 结果。
 
-## 6. 后续可扩展
+## 7. 后续可扩展
 
 - 听力解析资产补齐后，`ReviewInsights` 可直接复用；
 - 可把 `notes/` 纳入数据备份导出；
-- 可为笔记增加浏览器端全文索引 / 间隔复习提醒。
+- 可为笔记增加浏览器端全文索引 / 间隔复习提醒；
+- 可增加流式输出与多轮追问（当前一次请求出结果）；
+- 可按题目范围/时间范围挑选笔记后再分析，控制 token 成本。
