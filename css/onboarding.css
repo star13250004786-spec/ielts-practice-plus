@@ -67,13 +67,13 @@
   max-width: var(--onboarding-tooltip-max-width);
   width: 90vw;
   opacity: 0;
-  transform: translateY(10px);
-  transition: all 0.3s ease;
+  /* 只过渡透明度：位置若参与过渡，提示框在移动过程中会短暂盖住
+     需要用户点击的高亮元素，看起来就是「点了没反应」。 */
+  transition: opacity 0.25s ease;
 }
 
 .onboarding-tooltip.is-visible {
   opacity: 1;
-  transform: translateY(0);
 }
 
 .onboarding-tooltip__title {
@@ -289,4 +289,40 @@
   animation: onboarding-ripple 1.4s ease-out infinite;
   pointer-events: none;
   z-index: 100009;
+}
+/* ===== 引导轻提示（不拦截点击） ===== */
+.onboarding-hint {
+  position: fixed;
+  left: 50%;
+  bottom: 32px;
+  transform: translateX(-50%);
+  z-index: 100008;
+  max-width: min(520px, 90vw);
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  text-align: center;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+  animation: onboarding-hint-in 0.18s ease-out;
+}
+
+@keyframes onboarding-hint-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+/* 步骤切换中：冻结按钮，避免连点把引导推过好几步 */
+.onboarding-tooltip.is-transitioning {
+  pointer-events: none;
 }
