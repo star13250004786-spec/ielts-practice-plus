@@ -2,9 +2,11 @@
 
 ## 本仓库说明（ielts-practice-plus）
 
-本仓库为原仓库 [ielts-practice](https://github.com/star13250004786-spec/ielts-practice) 的**更新与 Bug 修复版**，在此之上**持续更新，可能存在 bug**，欢迎反馈与共建。
+本仓库为原仓库 [ielts-practice](https://github.com/gtiipoi/ielts-practice) 的**更新与 Bug 修复版**，在此之上**持续更新，可能存在 bug**，欢迎反馈与共建。
 
 clone 后直接打开根目录 `index.html` 即可使用（构建产物已随仓库提交，无需手动重建）。
+
+完整变更记录见 [CHANGELOG.md](CHANGELOG.md)，历史版本见 [Releases](https://github.com/star13250004786-spec/ielts-practice-plus/releases)。
 
 当前已包含的修复：
 - 修复「练习记录」热力图将多天练习记录错误合并到同一天的问题
