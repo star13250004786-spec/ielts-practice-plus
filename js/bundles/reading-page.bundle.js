@@ -4565,14 +4565,17 @@
     }
 
     function initDragPools() {
-        document.querySelectorAll('.pool-items').forEach((pool, index) => {
+        document.querySelectorAll(POOL_CONTAINER_SELECTOR).forEach((pool, index) => {
             if (!pool.id) {
                 pool.id = `practice-pool-${index}`;
             }
         });
-        document.querySelectorAll('.pool-items .drag-item').forEach((item) => {
+        document.querySelectorAll(POOL_ITEM_SELECTOR).forEach((item) => {
+            if (item.closest(DROPZONE_SELECTOR)) {
+                return;
+            }
             if (!item.dataset.originPool) {
-                const pool = item.closest('.pool-items');
+                const pool = item.closest(POOL_CONTAINER_SELECTOR);
                 if (pool?.id) {
                     item.dataset.originPool = pool.id;
                 }
@@ -4588,12 +4591,13 @@
             ensureDropzoneHolder(dropzone);
             updateDropzoneState(dropzone);
         });
-        document.querySelectorAll('.drag-item, .draggable-word, .card').forEach((item) => {
+        document.querySelectorAll(POOL_ITEM_SELECTOR).forEach((item) => {
             if (item instanceof HTMLElement) {
                 attachDraggableBehavior(item);
             }
         });
         initDragPools();
+        syncAllPoolVisibility();
     }
 
     async function activateSuiteSlot(examId, options = {}) {
@@ -6106,9 +6110,139 @@
         syncPrimaryActionButtons();
     }
 
+    const DROPZONE_SELECTOR = '.paragraph-dropzone, .match-dropzone, .drop-target-summary, .dropzone';
+    const POOL_CONTAINER_SELECTOR = '.pool-items, .cardpool, .option-pool, .options-pool, #word-options';
+    const POOL_ITEM_SELECTOR = '.drag-item, .draggable-word, .card';
+    const DRAG_SURFACE_SELECTOR = `${DROPZONE_SELECTOR}, ${POOL_CONTAINER_SELECTOR}`;
+
     function getDropzones() {
-        return Array.from(document.querySelectorAll('.paragraph-dropzone, .match-dropzone, .drop-target-summary'));
+        return Array.from(new Set(document.querySelectorAll(DROPZONE_SELECTOR)));
     }
+
+    function getPoolSyncScope(node) {
+        if (!(node instanceof Element)) {
+            return document;
+        }
+        const directGroup = node.closest('.unified-group');
+        if (directGroup) {
+            return directGroup;
+        }
+        const questionId = node.dataset?.question || node.dataset?.target || '';
+        const questionNumber = questionNumberFromId(questionId);
+        const matchingGroup = questionNumber ? findQuestionGroupForNumber(questionNumber) : null;
+        if (matchingGroup) {
+            return matchingGroup;
+        }
+        return node.closest('.group')
+            || node.closest('[data-allow-option-reuse]')
+            || document;
+    }
+
+    function isOptionReuseAllowed(scope, item) {
+        const scopes = [];
+        if (scope instanceof Element) {
+            scopes.push(scope);
+            const group = scope.closest('.unified-group');
+            if (group) scopes.push(group);
+        }
+        if (item instanceof Element) {
+            const group = item.closest('.unified-group');
+            if (group) scopes.push(group);
+            const pool = item.closest(POOL_CONTAINER_SELECTOR);
+            if (pool) scopes.push(pool);
+            if (item.dataset?.clone === 'true') {
+                return true;
+            }
+        }
+        return scopes.some((node) => node.dataset?.allowOptionReuse === 'true');
+    }
+
+    function getOptionItemValue(item) {
+        if (!item) {
+            return '';
+        }
+        const dataset = item.dataset || {};
+        const explicit = String(
+            dataset.heading
+            || dataset.option
+            || dataset.key
+            || dataset.word
+            || dataset.value
+            || dataset.answerValue
+            || ''
+        ).trim();
+        if (explicit) {
+            return canonicalizeAnswerToken(explicit);
+        }
+        return canonicalizeAnswerToken(item.textContent || '');
+    }
+
+    function syncPoolVisibility(scope) {
+        const root = (scope instanceof Element || scope === document) ? scope : document;
+        if (!root || typeof root.querySelectorAll !== 'function') {
+            return;
+        }
+        const usedValues = new Set();
+        const dropzones = new Set(Array.from(root.querySelectorAll(DROPZONE_SELECTOR)));
+        const group = root instanceof Element && root.matches('.unified-group')
+            ? root
+            : (root instanceof Element ? root.closest('.unified-group') : null);
+        if (group?.dataset.questionIds) {
+            const groupQuestionIds = new Set(
+                String(group.dataset.questionIds || '')
+                    .split(',')
+                    .map((entry) => normalizeQuestionId(entry) || String(entry || '').trim())
+                    .filter(Boolean)
+            );
+            document.querySelectorAll(DROPZONE_SELECTOR).forEach((dropzone) => {
+                const questionId = dropzone.dataset.question || dropzone.dataset.target || '';
+                const normalized = normalizeQuestionId(questionId) || String(questionId || '').trim();
+                if (normalized && groupQuestionIds.has(normalized)) {
+                    dropzones.add(dropzone);
+                }
+            });
+        }
+        dropzones.forEach((dropzone) => {
+            const explicitValue = String(dropzone.dataset.answerValue || '').trim();
+            if (explicitValue) {
+                const token = canonicalizeAnswerToken(explicitValue);
+                if (token) usedValues.add(token);
+                return;
+            }
+            const assigned = dropzone.querySelector('.drag-item--assigned, .drag-item, .draggable-word, .card');
+            const token = assigned ? getOptionItemValue(assigned) : '';
+            if (token) usedValues.add(token);
+        });
+        root.querySelectorAll(POOL_CONTAINER_SELECTOR).forEach((pool) => {
+            pool.querySelectorAll(POOL_ITEM_SELECTOR).forEach((item) => {
+                if (!(item instanceof HTMLElement) || item.closest(DROPZONE_SELECTOR)) {
+                    return;
+                }
+                const value = getOptionItemValue(item);
+                const allowReuse = isOptionReuseAllowed(root, item);
+                const shouldHide = Boolean(value) && !allowReuse && usedValues.has(value);
+                if (shouldHide) {
+                    item.hidden = true;
+                    item.setAttribute('aria-hidden', 'true');
+                    item.dataset.optionUsed = 'true';
+                } else {
+                    if (item.hidden) item.hidden = false;
+                    item.removeAttribute('aria-hidden');
+                    delete item.dataset.optionUsed;
+                }
+            });
+        });
+    }
+
+    function syncAllPoolVisibility() {
+        const groups = Array.from(document.querySelectorAll('.unified-group'));
+        if (!groups.length) {
+            syncPoolVisibility(document);
+            return;
+        }
+        groups.forEach((group) => syncPoolVisibility(group));
+    }
+
 
     function ensureDropzoneHolder(dropzone) {
         if (!dropzone) return null;
@@ -6144,6 +6278,7 @@
             }
         }
         updateDropzoneState(dropzone);
+        syncPoolVisibility(getPoolSyncScope(dropzone));
     }
 
     function getDropzonePayload(dropzone) {
@@ -6159,9 +6294,9 @@
 
     function buildDragPayload(item) {
         if (!item) return null;
-        const sourceDropzone = item.closest('.paragraph-dropzone, .match-dropzone, .drop-target-summary');
+        const sourceDropzone = item.closest(DROPZONE_SELECTOR);
         return {
-            value: item.dataset.heading || item.dataset.option || item.dataset.word || item.dataset.value || item.dataset.answerValue || item.textContent.trim(),
+            value: item.dataset.heading || item.dataset.option || item.dataset.key || item.dataset.word || item.dataset.value || item.dataset.answerValue || item.textContent.trim(),
             label: item.dataset.answerLabel || item.dataset.word || item.dataset.value || item.textContent.trim(),
             sourceDropzoneId: sourceDropzone?.dataset?.dropzoneId || ''
         };
@@ -6244,6 +6379,7 @@
             }
         }
         updateDropzoneState(dropzone);
+        syncPoolVisibility(getPoolSyncScope(dropzone));
     }
 
     function handleDropOnDropzone(dropzone, payload) {
@@ -6289,14 +6425,14 @@
             ensureDropzoneHolder(dropzone);
             updateDropzoneState(dropzone);
         });
-        document.querySelectorAll('.drag-item, .draggable-word, .card').forEach((item) => {
+        document.querySelectorAll(POOL_ITEM_SELECTOR).forEach((item) => {
             if (item instanceof HTMLElement) {
                 attachDraggableBehavior(item);
             }
         });
         document.addEventListener('dragover', (event) => {
             const target = event.target instanceof HTMLElement
-                ? event.target.closest('.paragraph-dropzone, .match-dropzone, .drop-target-summary, .pool-items')
+                ? event.target.closest(DRAG_SURFACE_SELECTOR)
                 : null;
             if (!target) {
                 return;
@@ -6306,13 +6442,13 @@
         });
         document.addEventListener('dragleave', (event) => {
             const target = event.target instanceof HTMLElement
-                ? event.target.closest('.paragraph-dropzone, .match-dropzone, .drop-target-summary, .pool-items')
+                ? event.target.closest(DRAG_SURFACE_SELECTOR)
                 : null;
             target?.classList?.remove('drag-over');
         });
         document.addEventListener('drop', (event) => {
             const target = event.target instanceof HTMLElement
-                ? event.target.closest('.paragraph-dropzone, .match-dropzone, .drop-target-summary, .pool-items')
+                ? event.target.closest(DRAG_SURFACE_SELECTOR)
                 : null;
             if (!target) {
                 return;
@@ -6324,12 +6460,13 @@
             if (!payload) {
                 return;
             }
-            if (target.classList.contains('pool-items')) {
+            if (target.matches(POOL_CONTAINER_SELECTOR)) {
                 handleDropBackToPool(payload);
                 return;
             }
             handleDropOnDropzone(target, payload);
         });
+        syncAllPoolVisibility();
     }
 
     function getCheckboxAnswers() {
@@ -8494,22 +8631,6 @@
         attachDragDrop();
         attachPaneResizer();
 
-        // Ensure drag items can return home when replaced or discarded
-        function initDragPools() {
-            document.querySelectorAll('.pool-items').forEach((pool, index) => {
-                if (!pool.id) {
-                    pool.id = `practice-pool-${index}`;
-                }
-            });
-            document.querySelectorAll('.pool-items .drag-item').forEach((item) => {
-                if (!item.dataset.originPool) {
-                    const pool = item.closest('.pool-items');
-                    if (pool?.id) {
-                        item.dataset.originPool = pool.id;
-                    }
-                }
-            });
-        }
         initDragPools();
 
         attachUnifiedTimer();

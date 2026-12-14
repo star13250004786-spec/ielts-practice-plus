@@ -52,6 +52,11 @@ function run() {
   ok(/#right \.tfng-item > p\s*\{[\s\S]*margin:\s*0 0 6px/.test(unifiedHtml), 'tfng_stem_option_spacing_not_scoped', failed);
   ok(/\.tfng-options\s*\{[\s\S]*gap:\s*4px 12px/.test(unifiedHtml), 'tfng_option_row_spacing_missing', failed);
   ok(/function restoreHighlights\s*\([\s\S]*?return restoredCount;/.test(highlightShared), 'restoreHighlights_no_restore_count', failed);
+  ok(/function syncPoolVisibility\s*\(/.test(unifiedPage), 'missing_drag_option_consumption_sync', failed);
+  ok(/function getOptionItemValue\s*\(/.test(unifiedPage), 'missing_drag_option_value_helper', failed);
+  ok(/dataset\.key \|\| item\.dataset\.word/.test(unifiedPage), 'drag_payload_missing_key_attribute', failed);
+  ok(/\.drag-item,\s*\n\s*\.card,\s*\n\s*\.draggable-word\s*\{/.test(unifiedHtml), 'option_box_styles_not_unified', failed);
+  ok(/\.card\[hidden\],\s*\n\s*\.draggable-word\[hidden\]/.test(unifiedHtml), 'hidden_drag_options_not_collapsed', failed);
 
   if (failed.length) {
     process.stdout.write(JSON.stringify({

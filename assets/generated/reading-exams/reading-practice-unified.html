@@ -292,6 +292,20 @@
             background: rgba(37, 99, 235, 0.08);
         }
 
+        .cardpool,
+        .option-pool,
+        #word-options {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin: 8px 0;
+        }
+
+        .cardpool.pool-vertical {
+            flex-direction: column;
+            align-items: flex-start;
+        }
+
         .dropped-items:empty::after {
             content: "拖到这里";
             font-size: 0.82rem;
@@ -299,7 +313,10 @@
             letter-spacing: 0.02em;
         }
 
-        .drag-item {
+        .drag-item,
+.card,
+.draggable-word {
+            display: inline-block;
             border: 1px solid #bfdbfe;
             border-radius: 8px;
             background: #eff6ff;
@@ -309,15 +326,25 @@
             user-select: none;
         }
 
-        .drag-item.dragging {
+        .drag-item.dragging,
+        .card.dragging,
+        .draggable-word.dragging {
             opacity: 0.55;
+        }
+
+        .drag-item[hidden],
+        .card[hidden],
+        .draggable-word[hidden] {
+            display: none !important;
         }
 
         .drag-item--assigned {
             border-style: solid;
         }
 
-        .drag-item[draggable="false"] {
+        .drag-item[draggable="false"],
+        .card[draggable="false"],
+        .draggable-word[draggable="false"] {
             cursor: pointer;
             border-style: solid;
         }
@@ -705,7 +732,9 @@
             border-color: #475569;
         }
 
-        body.dark-mode .drag-item {
+        body.dark-mode .drag-item,
+        body.dark-mode .card,
+        body.dark-mode .draggable-word {
             background: #334155;
             border-color: #64748b;
             color: #f8fafc;
